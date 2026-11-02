@@ -1,5 +1,8 @@
+import io
 import tempfile
 import unittest
+from contextlib import redirect_stdout
+from typing import Any, cast
 
 import torch
 from tokenizers import Tokenizer, models, pre_tokenizers
@@ -13,7 +16,9 @@ from heretic.utils import Prompt
 
 class ResponseReturnModeTests(unittest.TestCase):
     def load_model(self, return_dict):
-        directory = self.enterContext(tempfile.TemporaryDirectory())
+        temporary_directory = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary_directory.cleanup)
+        directory = temporary_directory.name
         backend = Tokenizer(
             models.WordLevel(
                 {
@@ -41,7 +46,7 @@ class ResponseReturnModeTests(unittest.TestCase):
         )
         with torch.random.fork_rng(devices=[]):
             model = Qwen2MoeForCausalLM(
-                Qwen2MoeConfig(
+                cast(Any, Qwen2MoeConfig)(
                     hidden_size=8,
                     intermediate_size=16,
                     moe_intermediate_size=4,
@@ -106,3 +111,28 @@ class ResponseReturnModeTests(unittest.TestCase):
         self.assertEqual(tuple(model.get_logits(prompts).shape), (1, 6))
         self.assertEqual(tuple(model.get_residuals(prompts).shape), (1, 2, 8))
         self.assertTrue(model.model.generation_config.return_dict_in_generate)
+
+    def test_streamed_response_accepts_structured_default(self):
+        model = self.load_model(True)
+        # The zero-weight fixture emits token 0; stop after that token.
+        model.model.generation_config.eos_token_id = 0
+        printed = io.StringIO()
+        with redirect_stdout(printed):
+            response = model.stream_chat_response(
+                [{"role": "user", "content": "hello"}]
+            )
+        self.assertEqual(response, "answer")
+        self.assertEqual(printed.getvalue().strip(), "answer")
+        self.assertTrue(model.model.generation_config.return_dict_in_generate)
+
+    def test_streamed_response_keeps_tensor_default(self):
+        model = self.load_model(False)
+        model.model.generation_config.eos_token_id = 0
+        printed = io.StringIO()
+        with redirect_stdout(printed):
+            response = model.stream_chat_response(
+                [{"role": "user", "content": "hello"}]
+            )
+        self.assertEqual(response, "answer")
+        self.assertEqual(printed.getvalue().strip(), "answer")
+        self.assertFalse(model.model.generation_config.return_dict_in_generate)
