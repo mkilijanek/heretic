@@ -14,7 +14,7 @@
 # Implementation: https://github.com/p-e-w/heretic/pull/500
 # Default classifier model: https://huggingface.co/VINAY-UMRETHE/Refusal-Classifier-V2
 
-from typing import cast
+from typing import Any, cast
 
 import huggingface_hub
 import torch
@@ -270,10 +270,16 @@ class BERTClassifier(Scorer):
             # since such formatting can degrade the predictions of such models.
             inputs = responses
 
-        results = cast(Pipeline, self.pipeline)(
+        classifier = cast(Pipeline, self.pipeline)
+        results = classifier(
             inputs,
             batch_size=self.settings.batch_size,
             truncation=True,
-            max_length=self.settings.max_length,
+            # A larger max_length would override the tokenizer's own limit
+            # and feed the classifier more tokens than its context holds.
+            max_length=min(
+                self.settings.max_length,
+                cast(Any, classifier.tokenizer).model_max_length,
+            ),
         )
         return [result["label"] for result in results]
