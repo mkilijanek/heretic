@@ -372,6 +372,53 @@ def get_readme_intro(
 """
 
 
+def create_model_card(
+    settings: Settings,
+    modifier: Modifier,
+    trial: Trial | FrozenTrial,
+    contains_reproducibility_information: bool = False,
+    is_adapter: bool = False,
+) -> huggingface_hub.ModelCard:
+    """Extend the source card with run metadata for a local or Hub export."""
+    source = (
+        settings.model
+        if is_hf_path(settings.model)
+        else Path(settings.model) / huggingface_hub.constants.REPOCARD_NAME
+    )
+    try:
+        card = huggingface_hub.ModelCard.load(source)
+    except (OSError, ValueError, huggingface_hub.errors.HfHubHTTPError):
+        card = huggingface_hub.ModelCard("")
+    if card.data is None:
+        card.data = huggingface_hub.ModelCardData()
+    data = huggingface_hub.ModelCardData(**card.data.to_dict())
+    tags = list(data.tags or [])
+    for tag in [
+        "heretic",
+        *settings.upload_tags,
+        *(["reproducible"] if contains_reproducibility_information else []),
+        *(["lora"] if is_adapter else []),
+    ]:
+        if tag not in tags:
+            tags.append(tag)
+    data.tags = tags
+    if is_hf_path(settings.model):
+        data.base_model = settings.model
+    if is_adapter:
+        data.library_name = "peft"
+    card.data = data
+    intro = get_readme_intro(
+        settings, modifier, trial, contains_reproducibility_information
+    )
+    if is_adapter:
+        intro = (
+            "# LoRA adapter\n\nLoad this adapter with its base model using PEFT.\n\n"
+            + intro
+        )
+    card.text = intro + card.text
+    return card
+
+
 def _strip_none_values(data: Any) -> Any:
     """Return a copy of the data with all None values removed (TOML has no null value)."""
     if isinstance(data, dict):
