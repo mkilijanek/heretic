@@ -1,13 +1,23 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 import unittest
+from unittest.mock import patch
 
 from transformers import GgufConfig
 
 from heretic.config import QuantizationMethod, Settings
-from heretic.model import Model
+from heretic.model import Model, get_model_class
 
 
 class GGUFTests(unittest.TestCase):
+    def test_architecture_read_uses_the_pinned_gguf_revision(self):
+        with patch(
+            "heretic.model.PretrainedConfig.get_config_dict", return_value=({}, {})
+        ) as read:
+            get_model_class("owner/base", gguf_file="old-name.gguf", revision="pinned")
+        read.assert_called_once_with(
+            "owner/base", gguf_file="old-name.gguf", revision="pinned"
+        )
+
     def model(self, filename="explicit.gguf", quantization=QuantizationMethod.NONE):
         model = Model.__new__(Model)
         model.settings = Settings.model_construct(

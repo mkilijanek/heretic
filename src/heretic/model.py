@@ -37,12 +37,15 @@ from .utils import Prompt, batchify, format_exception, print
 def get_model_class(
     model: str,
     gguf_file: str | None = None,
+    revision: str | None = None,
 ) -> type[AutoModelForImageTextToText] | type[AutoModelForCausalLM]:
     # A GGUF repo has no config.json. The architecture lives in the file,
     # so the same gguf_file passed to from_pretrained has to be passed here.
     config_kwargs = {}
     if gguf_file is not None:
         config_kwargs["gguf_file"] = gguf_file
+    if revision is not None:
+        config_kwargs["revision"] = revision
     configs = PretrainedConfig.get_config_dict(model, **config_kwargs)
 
     if any(("vision_config" in config) for config in configs):
@@ -281,6 +284,7 @@ class Model:
                 self.model = get_model_class(
                     self.pretrained_model_id,
                     gguf_file=self.gguf_file,
+                    **self.revision_kwargs,
                 ).from_pretrained(
                     self.pretrained_model_id,
                     dtype=dtype,
@@ -570,6 +574,7 @@ class Model:
             self.model is not None
             and current_model == self.pretrained_model_id
             and self.loaded_from == self.settings.model
+            and self.gguf_file == self.settings.gguf_file
             and not self.needs_reload
         ):
             # Reset LoRA adapters to zero (identity transformation).
@@ -590,6 +595,7 @@ class Model:
         self.model = get_model_class(
             self.pretrained_model_id,
             gguf_file=self.gguf_file,
+            **self.revision_kwargs,
         ).from_pretrained(
             self.pretrained_model_id,
             dtype=self.dtype,
