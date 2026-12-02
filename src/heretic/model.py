@@ -4,6 +4,7 @@
 from collections.abc import Callable
 from contextlib import suppress
 from datetime import datetime, timezone
+from traceback import clear_frames
 from typing import Any, TypeAlias, cast
 
 import torch
@@ -312,6 +313,9 @@ class Model:
                 )
             except Exception as error:
                 self.model = None
+                # Retain the diagnostic traceback without retaining tensors in
+                # inactive forward/load frames while the next dtype is loaded.
+                clear_frames(error.__traceback__)
                 empty_cache()
 
                 last_error = error

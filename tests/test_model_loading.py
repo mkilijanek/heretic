@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 import unittest
+import weakref
 from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import Mock, patch
@@ -11,6 +12,36 @@ from heretic.model import Model
 
 
 class ModelLoadingTests(unittest.TestCase):
+    def test_failed_warmup_does_not_keep_previous_model_alive(self):
+        model = self.model()
+        references = []
+
+        class Loaded:
+            dtype = torch.float16
+
+        def load(*args, **kwargs):
+            if references:
+                self.assertIsNone(references[0]())
+            loaded = Loaded()
+            references.append(weakref.ref(loaded))
+            return loaded
+
+        def generate(*args, **kwargs):
+            loaded = model.model
+            if len(references) == 1:
+                self.assertIs(loaded, references[0]())
+                raise RuntimeError("failed warmup")
+
+        loader = Mock()
+        loader.from_pretrained.side_effect = load
+        model.generate = Mock(side_effect=generate)
+        with (
+            patch("heretic.model.get_model_class", return_value=loader),
+            patch("heretic.model.empty_cache"),
+        ):
+            model._load_model_with_dtype_fallback()
+        self.assertEqual(len(references), 2)
+
     def model(self):
         model = Model.__new__(Model)
         model.settings = cast(
