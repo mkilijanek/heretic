@@ -1549,6 +1549,9 @@ def run():
                     else:
                         print(f"[red]Error: {formatted}[/]")
 
+                    if settings.model_action is not None:
+                        raise SystemExit(1) from error
+
 
 def main():
     rich.traceback.install()
