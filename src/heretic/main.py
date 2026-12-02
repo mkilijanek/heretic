@@ -126,6 +126,7 @@ def obtain_export_strategy(
 
     if (
         settings.quantization == QuantizationMethod.BNB_4BIT
+        and model.gguf_file is None
         and settings.export_strategy is None
     ):
         print()
@@ -671,6 +672,7 @@ def run():
         print()
         print(f"Loading model [bold]{settings.evaluate_model}[/]...")
         settings.model = settings.evaluate_model
+        settings.gguf_file = None  # The evaluation target is a separate checkpoint.
         model.reset_model()
         print("* Evaluating...")
         for name, score in evaluator.get_scores():
