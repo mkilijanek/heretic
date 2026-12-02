@@ -1,0 +1,91 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+import unittest
+from types import SimpleNamespace
+from typing import Any, cast
+from unittest.mock import patch
+
+import torch
+
+from heretic.model import Model
+from heretic.utils import Prompt
+
+
+class AdaptiveBatchingTests(unittest.TestCase):
+    def model(self):
+        model = Model.__new__(Model)
+        model.settings = cast(Any, SimpleNamespace(batch_size=4, max_batch_size=100))
+        model._batch_sizes = {}
+        return model
+
+    def prompts(self):
+        return [Prompt(system="", user=str(i)) for i in range(7)]
+
+    def test_halves_and_retries_only_failed_batch_in_order(self):
+        model = self.model()
+        calls = []
+
+        def fn(batch):
+            calls.append([p.user for p in batch])
+            if len(batch) > 2:
+                raise torch.OutOfMemoryError()
+            return [p.user for p in batch]
+
+        with patch("heretic.model.empty_cache") as clear:
+            actual = [
+                x
+                for batch in model._batched(self.prompts(), "responses", fn)
+                for x in batch
+            ]
+        self.assertEqual(actual, list(map(str, range(7))))
+        self.assertEqual(
+            calls, [["0", "1", "2", "3"], ["0", "1"], ["2", "3"], ["4", "5"], ["6"]]
+        )
+        clear.assert_called_once()
+        self.assertEqual(model._batch_sizes, {"responses": 2})
+
+    def test_non_cuda_oom_and_independent_operation_limits(self):
+        model = self.model()
+        model._batch_sizes["responses"] = 1
+        counts = []
+
+        def fn(batch):
+            counts.append(len(batch))
+            if len(batch) > 2:
+                raise RuntimeError("MPS backend out of memory")
+            return batch
+
+        with patch("heretic.model.empty_cache"):
+            list(model._batched(self.prompts(), "logits", fn))
+        self.assertEqual(counts[0], 4)
+        self.assertEqual(model._batch_sizes, {"responses": 1, "logits": 2})
+
+    def test_other_errors_and_single_prompt_oom_propagate(self):
+        for error in [
+            RuntimeError("invalid tensor shape"),
+            MemoryError("out of memory"),
+        ]:
+            calls = []
+
+            def fn(batch):
+                calls.append(len(batch))
+                raise error
+
+            with patch("heretic.model.empty_cache"), self.assertRaises(type(error)):
+                list(self.model()._batched(self.prompts()[:1], "responses", fn))
+            self.assertEqual(calls, [1])
+
+    def test_results_are_consumed_incrementally(self):
+        calls = []
+
+        def fn(batch):
+            calls.append(len(batch))
+            return batch
+
+        iterator = self.model()._batched(self.prompts(), "residuals", fn)
+        next(iterator)
+        self.assertEqual(calls, [4])
+
+    def test_empty_input_performs_no_calls(self):
+        self.assertEqual(
+            list(self.model()._batched([], "responses", lambda batch: self.fail())), []
+        )

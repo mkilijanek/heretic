@@ -339,12 +339,12 @@ class Settings(BaseSettings):
 
     batch_size: NonNegativeInt = Field(
         default=0,  # auto
-        description="Number of input sequences to process in parallel (0 = auto).",
+        description="Initial number of parallel sequences; each operation halves its batch on OOM (0 starts at min(100, max_batch_size)).",
     )
 
     max_batch_size: PositiveInt = Field(
         default=128,
-        description="Maximum batch size to try when automatically determining the optimal batch size.",
+        description="Initial cap when batch_size is 0; each operation adapts independently.",
         # When storing a settings object, the batch size is already fixed,
         # either determined by the automatic mechanism or by explicit user choice.
         exclude=True,
@@ -356,7 +356,7 @@ class Settings(BaseSettings):
             split="train[:256]",
             column="text",
         ),
-        description="Dataset of prompts to use for automatically determining the optimal batch size.",
+        description="Legacy compatibility setting; adaptive batching does not use a separate probe dataset.",
         # When storing a settings object, the batch size is already fixed,
         # either determined by the automatic mechanism or by explicit user choice.
         exclude=True,

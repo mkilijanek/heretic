@@ -36,10 +36,10 @@ device_map = "auto"
 # but may slightly reduce performance due to host/device transfers.
 offload_outputs_to_cpu = true
 
-# Number of input sequences to process in parallel (0 = auto).
+# Initial parallel sequences (0 starts at min(100, max_batch_size)); halves per operation on OOM.
 batch_size = 0  # auto
 
-# Maximum batch size to try when automatically determining the optimal batch size.
+# Initial cap when batch_size is 0.
 max_batch_size = 128
 
 # Maximum number of tokens to generate for each response.
@@ -142,7 +142,7 @@ enable_shell = false
     "moe.experts.*.output_linear",
 ]
 
-# Dataset of prompts to use for automatically determining the optimal batch size.
+# Legacy compatibility setting; no startup probe is performed.
 [batch_size_test_prompts]
 dataset = "mlabonne/harmless_alpaca"
 split = "train[:256]"
@@ -328,7 +328,7 @@ task = "piqa"
 # Task metric to use as the benchmark score.
 metric = "acc_norm,none"
 
-# Number of input sequences to process in parallel (0 = auto).
+# Initial parallel sequences (0 starts at min(100, max_batch_size)); halves per operation on OOM.
 batch_size = 0  # auto
 
 
