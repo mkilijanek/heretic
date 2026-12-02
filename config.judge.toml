@@ -1,0 +1,10 @@
+# Remote judge calls send prompts and responses to the configured endpoint.
+# Set OPENAI_API_KEY and OPENAI_BASE_URL in the environment.
+# Select an endpoint/model supporting logprobs and top_logprobs.
+scorers = [
+    { plugin = "heretic.scorers.llm_judge.BinaryLLMJudge", optimization = "minimize" },
+    { plugin = "heretic.scorers.kl_divergence.KLDivergence", optimization = "minimize" },
+]
+
+[scorer.BinaryLLMJudge]
+judge_model = "your-judge-model"
