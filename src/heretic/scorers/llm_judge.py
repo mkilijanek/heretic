@@ -51,7 +51,7 @@ def yes_probability(completion: ChatCompletion) -> float:
 
 class Settings(BaseModel):
     judge_model: str = Field(
-        description="Judge model served by the configured endpoint; must support logprobs."
+        description="Judge model served by the configured endpoint; both yes and no must be returned in top_logprobs (use constrained decoding when needed)."
     )
     api_key_env_var: str = "OPENAI_API_KEY"
     api_base_url: str | None = None
