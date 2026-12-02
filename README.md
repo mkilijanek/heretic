@@ -100,7 +100,7 @@ for available configuration options. Heretic loads the configuration from
 
 Heretic adapts batch sizes separately for responses, residuals, module inputs/outputs,
 and logits. Each operation halves its batch size after an out-of-memory error
-and retries the failed batch without repeating completed batches.
+and retries the failed batch without repeating completed batches. Automatic reduction changes floating-point grouping, so runs that reduce a batch are not offered reproducibility metadata. Reproduction mode fails on OOM rather than silently changing the requested grouping.
 On an RTX 3090, with the default configuration, processing
 [Qwen3-4B-Instruct-2507](https://huggingface.co/Qwen/Qwen3-4B-Instruct-2507)
 takes about 30-40 minutes.

@@ -1191,6 +1191,7 @@ def run():
                                 and evaluator.all_scorers_builtin()
                                 and modifier.reproducible
                                 and is_builtin_plugin(modifier_entry.config.plugin)
+                                and not model.has_adapted_batch_sizes
                                 and not reproduction_mode
                             )
 

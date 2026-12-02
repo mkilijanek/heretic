@@ -13,7 +13,9 @@ from heretic.utils import Prompt
 class AdaptiveBatchingTests(unittest.TestCase):
     def model(self):
         model = Model.__new__(Model)
-        model.settings = cast(Any, SimpleNamespace(batch_size=4, max_batch_size=100))
+        model.settings = cast(
+            Any, SimpleNamespace(batch_size=4, max_batch_size=100, reproduce=None)
+        )
         model._batch_sizes = {}
         return model
 
@@ -42,6 +44,21 @@ class AdaptiveBatchingTests(unittest.TestCase):
         )
         clear.assert_called_once()
         self.assertEqual(model._batch_sizes, {"responses": 2})
+        self.assertTrue(model.has_adapted_batch_sizes)
+
+    def test_reproduction_fails_instead_of_changing_numerical_grouping(self):
+        model = self.model()
+        model.settings.reproduce = "reproduce.json"
+        calls = []
+
+        def fn(batch):
+            calls.append(len(batch))
+            raise torch.OutOfMemoryError()
+
+        with self.assertRaisesRegex(RuntimeError, "during reproduction"):
+            list(model._batched(self.prompts(), "responses", fn))
+        self.assertEqual(calls, [4])
+        self.assertFalse(model.has_adapted_batch_sizes)
 
     def test_non_cuda_oom_and_independent_operation_limits(self):
         model = self.model()

@@ -870,6 +870,10 @@ class Model:
             skip_special_tokens=skip_special_tokens,
         )
 
+    @property
+    def has_adapted_batch_sizes(self) -> bool:
+        return bool(self._batch_sizes)
+
     def _batched(
         self, prompts: list[Prompt], key: str, fn: Callable[[list[Prompt]], BatchResult]
     ) -> Iterator[BatchResult]:
@@ -887,6 +891,15 @@ class Model:
                 )
                 if not is_oom or size <= 1:
                     raise
+                if self.settings.reproduce is not None:
+                    raise RuntimeError(
+                        "Cannot reduce the batch size during reproduction without "
+                        "changing numerical results. Free device memory and retry."
+                    ) from error
+                if not self.has_adapted_batch_sizes:
+                    print(
+                        "* Reproducibility metadata is unavailable after automatic batch reduction."
+                    )
                 self._batch_sizes[key] = max(1, size // 2)
                 error.__traceback__ = None
                 empty_cache()
