@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2025-2026 Philipp Emanuel Weidmann + contributors
 """Score the conditional yes/no probability of an OpenAI-compatible judge."""
 
 import math
@@ -117,7 +118,17 @@ class BinaryLLMJudge(Scorer):
         with ThreadPoolExecutor(
             max_workers=self.settings.max_concurrent_requests
         ) as executor:
-            probabilities = list(executor.map(self.judge, self.prompts, responses))
+            futures = [
+                executor.submit(self.judge, prompt, response)
+                for prompt, response in zip(self.prompts, responses, strict=True)
+            ]
+            try:
+                probabilities = [future.result() for future in futures]
+            finally:
+                # Abort queued requests after a failure; running requests remain
+                # bounded by max_concurrent_requests and the client timeout.
+                for future in futures:
+                    future.cancel()
         if self.settings.print_responses:
             for prompt, response, probability in zip(
                 self.prompts, responses, probabilities, strict=True
