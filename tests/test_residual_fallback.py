@@ -81,6 +81,38 @@ class ResidualFallbackTests(unittest.TestCase):
         underlying.model.layers[0] = KeywordLayer()
         self.assertEqual(model.get_residuals([]).shape, (2, 3, 4))
 
+    def test_missing_normalized_output_fails_instead_of_using_raw_layer_output(self):
+        model, underlying = self.model(False)
+
+        def generate(*args, **kwargs):
+            value = torch.zeros(1, 1, 4)
+            for layer in underlying.model.layers:
+                value = layer(value)
+            return None, None
+
+        model.generate = Mock(side_effect=generate)
+        with self.assertRaisesRegex(ValueError, "complete normalized"):
+            model._get_hidden_states_via_hooks([])
+        for module in underlying.modules():
+            self.assertFalse(module._forward_hooks)
+            self.assertFalse(module._forward_pre_hooks)
+
+    def test_repeated_decoder_invocations_are_rejected(self):
+        model, underlying = self.model(False)
+
+        def generate(*args, **kwargs):
+            value = torch.zeros(1, 1, 4)
+            value = underlying.model.layers[0](value)
+            underlying.model.layers[0](value)
+            return None, None
+
+        model.generate = Mock(side_effect=generate)
+        with self.assertRaisesRegex(ValueError, "repeated"):
+            model._get_hidden_states_via_hooks([])
+        for module in underlying.modules():
+            self.assertFalse(module._forward_hooks)
+            self.assertFalse(module._forward_pre_hooks)
+
 
 class KeywordLayer(nn.Module):
     def __init__(self):

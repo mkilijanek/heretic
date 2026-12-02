@@ -837,6 +837,21 @@ class Model:
     ) -> tuple[FloatTensor, ...]:
         """Capture layer inputs and the final normalized output when available."""
         layers = self.get_layers()
+        model = (
+            self.model.get_base_model()
+            if isinstance(self.model, PeftModel)
+            else self.model
+        )
+        decoder = next(
+            (
+                module
+                for module in model.modules()
+                if getattr(module, "layers", None) is layers
+            ),
+            None,
+        )
+        if decoder is None:
+            raise ValueError("Cannot locate the decoder owning the residual layers")
         captured: dict[int, Tensor] = {}
         handles: list[RemovableHandle] = []
 
@@ -844,14 +859,21 @@ class Model:
             def hook(
                 module: Module, args: tuple[Any, ...], kwargs: dict[str, Any]
             ) -> None:
+                if index in captured:
+                    raise ValueError(
+                        "Residual hooks do not support repeated decoder layer invocations"
+                    )
                 value = args[0] if args else kwargs["hidden_states"]
                 captured[index] = value[:, -1:, ...].detach().clone().cpu()
 
             return hook
 
-        def capture_output(module: Module, args: tuple[Any, ...], output: Any) -> None:
-            value = output[0] if isinstance(output, tuple) else output
-            captured[len(layers)] = value[:, -1:, ...].detach().clone().cpu()
+        def capture_final(module: Module, args: tuple[Any, ...], output: Any) -> None:
+            value = getattr(output, "last_hidden_state", output)
+            if isinstance(value, tuple):
+                value = value[0]
+            if isinstance(value, Tensor):
+                captured[len(layers)] = value[:, -1:, ...].detach().clone().cpu()
 
         try:
             for index, layer in enumerate(layers):
@@ -860,19 +882,23 @@ class Model:
                         capture_input(index), with_kwargs=True
                     )
                 )
-            handles.append(layers[-1].register_forward_hook(capture_output))
-            model = (
-                self.model.get_base_model()
-                if isinstance(self.model, PeftModel)
-                else self.model
-            )
-            norm = getattr(getattr(model, "model", None), "norm", None)
-            if isinstance(norm, Module):
-                handles.append(norm.register_forward_hook(capture_output))
+            # The decoder output includes its final normalization, also for nested
+            # language models in multimodal architectures. Never substitute the
+            # last layer's unnormalized output for that state.
+            handles.append(decoder.register_forward_hook(capture_final))
+            for name in ("norm", "final_layernorm", "final_layer_norm", "ln_f"):
+                norm = getattr(decoder, name, None)
+                if isinstance(norm, Module):
+                    handles.append(norm.register_forward_hook(capture_final))
+                    break
             self.generate(prompts, max_new_tokens=1, use_cache=False)
         finally:
             for handle in handles:
                 handle.remove()
+        if len(captured) != len(layers) + 1:
+            raise ValueError(
+                "The decoder did not expose a complete normalized residual stream"
+            )
         return cast(
             tuple[FloatTensor, ...],
             tuple(captured[index] for index in range(len(layers) + 1)),
