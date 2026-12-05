@@ -142,7 +142,7 @@ enable_shell = false
     "moe.experts.*.output_linear",
 ]
 
-# Legacy compatibility setting; no startup probe is performed.
+# Deprecated and ignored: batch sizes are no longer benchmarked at startup.
 [batch_size_test_prompts]
 dataset = "mlabonne/harmless_alpaca"
 split = "train[:256]"

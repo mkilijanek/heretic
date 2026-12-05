@@ -356,7 +356,7 @@ class Settings(BaseSettings):
             split="train[:256]",
             column="text",
         ),
-        description="Legacy compatibility setting; adaptive batching does not use a separate probe dataset.",
+        description="Deprecated and ignored: batch sizes are no longer benchmarked at startup.",
         # When storing a settings object, the batch size is already fixed,
         # either determined by the automatic mechanism or by explicit user choice.
         exclude=True,

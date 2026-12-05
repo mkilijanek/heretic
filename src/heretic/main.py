@@ -452,7 +452,13 @@ def run():
     print_memory_usage()
 
     if settings.batch_size == 0:
+        # Automatic batch size benchmarking has been replaced by adaptive batching.
         settings.batch_size = min(100, settings.max_batch_size)
+        print()
+        print(
+            f"* [bold]batch_size = 0[/] no longer benchmarks the system. Starting with a batch size of "
+            f"[bold]{settings.batch_size}[/], which is halved automatically after out-of-memory errors."
+        )
 
     if settings.response_prefix is None:
         print()

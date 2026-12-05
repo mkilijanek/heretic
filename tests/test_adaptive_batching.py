@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+import sys
 import unittest
 from types import SimpleNamespace
 from typing import Any, cast
@@ -106,3 +107,60 @@ class AdaptiveBatchingTests(unittest.TestCase):
         self.assertEqual(
             list(self.model()._batched([], "responses", lambda batch: self.fail())), []
         )
+
+    def test_recovery_runs_outside_the_except_block(self):
+        model = self.model()
+        active_exceptions = []
+
+        def fn(batch):
+            active_exceptions.append(sys.exc_info()[0])
+            if len(batch) > 2:
+                raise torch.OutOfMemoryError()
+            return batch
+
+        def record_empty_cache():
+            active_exceptions.append(sys.exc_info()[0])
+
+        with patch("heretic.model.empty_cache", side_effect=record_empty_cache):
+            list(model._batched(self.prompts(), "responses", fn))
+        # Neither empty_cache() nor any retry may run while the failed
+        # batch's traceback is still alive.
+        self.assertEqual(set(active_exceptions), {None})
+
+    def test_logits_residuals_mean_and_module_io_recover_from_oom(self):
+        model = self.model()
+        model.settings.reproduce = None
+        seen = {"logits": [], "residuals": [], "module_io": []}
+
+        def get_logits(batch):
+            seen["logits"].append(len(batch))
+            if len(batch) > 2:
+                raise torch.OutOfMemoryError()
+            return torch.ones(len(batch), 3)
+
+        def get_residuals(batch, winsorization_quantile=None):
+            seen["residuals"].append(len(batch))
+            if len(batch) > 2:
+                raise torch.OutOfMemoryError()
+            return torch.ones(len(batch), 1, 3)
+
+        def get_module_io(batch):
+            seen["module_io"].append(len(batch))
+            if len(batch) > 2:
+                raise torch.OutOfMemoryError()
+            return [{}]
+
+        model.get_logits = get_logits
+        model.get_residuals = get_residuals
+        model.get_module_io = get_module_io
+        model.get_layers = lambda: [object()]
+        with patch("heretic.model.empty_cache"):
+            logits = model.get_logits_batched(self.prompts())
+            mean = model.get_residuals_mean(self.prompts())
+            model.get_module_io_batched(self.prompts())
+        self.assertEqual(logits.shape, (7, 3))
+        self.assertTrue(torch.allclose(mean, torch.ones(1, 3, dtype=mean.dtype)))
+        self.assertEqual(
+            model._batch_sizes, {"logits": 2, "residuals": 2, "module_io": 2}
+        )
+        self.assertEqual(seen["logits"], [4, 2, 2, 2, 1])

@@ -877,7 +877,13 @@ class Model:
     def _batched(
         self, prompts: list[Prompt], key: str, fn: Callable[[list[Prompt]], BatchResult]
     ) -> Iterator[BatchResult]:
-        """Yield results in order, retrying only failed batches after OOM."""
+        """
+        Yield results in order, retrying only failed batches after OOM.
+
+        The effective batch size can therefore differ between operations and
+        between hardware, which changes padding and floating-point grouping.
+        The stored `batch_size` is only the initial size.
+        """
         index = 0
         while index < len(prompts):
             initial = self.settings.batch_size or min(100, self.settings.max_batch_size)
@@ -896,19 +902,22 @@ class Model:
                         "Cannot reduce the batch size during reproduction without "
                         "changing numerical results. Free device memory and retry."
                     ) from error
-                if not self.has_adapted_batch_sizes:
-                    print(
-                        "* Reproducibility metadata is unavailable after automatic batch reduction."
-                    )
-                self._batch_sizes[key] = max(1, size // 2)
-                error.__traceback__ = None
-                empty_cache()
-                print(
-                    f"* Reducing {key} batch size to {self._batch_sizes[key]} after OOM"
-                )
+                # Do not recover inside the except block: while it is active,
+                # the exception's traceback keeps the tensors of the failed
+                # batch alive, which would defeat freeing the memory.
+                failed_size = size
+            else:
+                yield result
+                index += size
                 continue
-            yield result
-            index += size
+
+            if not self.has_adapted_batch_sizes:
+                print(
+                    "* Reproducibility metadata is unavailable after automatic batch reduction."
+                )
+            self._batch_sizes[key] = max(1, failed_size // 2)
+            empty_cache()
+            print(f"* Reducing {key} batch size to {self._batch_sizes[key]} after OOM")
 
     def get_responses_batched(
         self,
