@@ -495,6 +495,8 @@ class Model:
             self._zero_lora_weights()
             return True
 
+        self._use_residual_hooks = False
+
         # Purge existing model object from memory to make space.
         self.model = None
         empty_cache()
@@ -763,23 +765,22 @@ class Model:
     ) -> Tensor:
         # We only generate one token, and we return the residual vectors
         # at that token position, for each prompt and layer.
-        _, outputs = self.generate(
-            prompts,
-            max_new_tokens=1,
-            output_hidden_states=True,
-            return_dict_in_generate=True,
-            # KV cache is unnecessary here because we only need the hidden states
-            # for the first generated token.
-            use_cache=False,
-        )
-
-        # This cast is valid because GenerateDecoderOnlyOutput is the return type
-        # of model.generate with return_dict_in_generate=True.
-        outputs = cast(GenerateDecoderOnlyOutput, outputs)
-
-        # Hidden states for the first (only) generated token.
-        # This cast is valid because we passed output_hidden_states=True above.
-        hidden_states = cast(tuple[tuple[FloatTensor]], outputs.hidden_states)[0]
+        if getattr(self, "_use_residual_hooks", False):
+            hidden_states = self._get_hidden_states_via_hooks(prompts)
+        else:
+            _, outputs = self.generate(
+                prompts,
+                max_new_tokens=1,
+                output_hidden_states=True,
+                return_dict_in_generate=True,
+                use_cache=False,
+            )
+            generated_states = getattr(outputs, "hidden_states", None)
+            if generated_states:
+                hidden_states = generated_states[0]
+            else:
+                self._use_residual_hooks = True
+                hidden_states = self._get_hidden_states_via_hooks(prompts)
 
         # Models with Hyper-Connections (e.g. DeepSeek V4 and GLM 5.3) have several
         # residual streams, so their hidden states have shape
@@ -830,6 +831,78 @@ class Model:
             empty_cache()
 
         return residuals
+
+    def _get_hidden_states_via_hooks(
+        self, prompts: list[Prompt]
+    ) -> tuple[FloatTensor, ...]:
+        """Capture layer inputs and the final normalized output when available."""
+        layers = self.get_layers()
+        model = (
+            self.model.get_base_model()
+            if isinstance(self.model, PeftModel)
+            else self.model
+        )
+        decoder = next(
+            (
+                module
+                for module in model.modules()
+                if getattr(module, "layers", None) is layers
+            ),
+            None,
+        )
+        if decoder is None:
+            raise ValueError("Cannot locate the decoder owning the residual layers")
+        captured: dict[int, Tensor] = {}
+        handles: list[RemovableHandle] = []
+
+        def capture_input(index: int):
+            def hook(
+                module: Module, args: tuple[Any, ...], kwargs: dict[str, Any]
+            ) -> None:
+                if index in captured:
+                    raise ValueError(
+                        "Residual hooks do not support repeated decoder layer invocations"
+                    )
+                value = args[0] if args else kwargs["hidden_states"]
+                captured[index] = value[:, -1:, ...].detach().clone().cpu()
+
+            return hook
+
+        def capture_final(module: Module, args: tuple[Any, ...], output: Any) -> None:
+            value = getattr(output, "last_hidden_state", output)
+            if isinstance(value, tuple):
+                value = value[0]
+            if isinstance(value, Tensor):
+                captured[len(layers)] = value[:, -1:, ...].detach().clone().cpu()
+
+        try:
+            for index, layer in enumerate(layers):
+                handles.append(
+                    layer.register_forward_pre_hook(
+                        capture_input(index), with_kwargs=True
+                    )
+                )
+            # The decoder output includes its final normalization, also for nested
+            # language models in multimodal architectures. Never substitute the
+            # last layer's unnormalized output for that state.
+            handles.append(decoder.register_forward_hook(capture_final))
+            for name in ("norm", "final_layernorm", "final_layer_norm", "ln_f"):
+                norm = getattr(decoder, name, None)
+                if isinstance(norm, Module):
+                    handles.append(norm.register_forward_hook(capture_final))
+                    break
+            self.generate(prompts, max_new_tokens=1, use_cache=False)
+        finally:
+            for handle in handles:
+                handle.remove()
+        if len(captured) != len(layers) + 1:
+            raise ValueError(
+                "The decoder did not expose a complete normalized residual stream"
+            )
+        return cast(
+            tuple[FloatTensor, ...],
+            tuple(captured[index] for index in range(len(layers) + 1)),
+        )
 
     def get_residuals_batched(
         self,
