@@ -1,16 +1,20 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2025-2026  Philipp Emanuel Weidmann <pew@worldwidemann.com> + contributors
+
 """Additional output projection configuration for custom decoder layers."""
 
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from peft import LoraConfig, get_peft_model
 from peft.tuners.tuners_utils import BaseTunerLayer
 from pydantic import ValidationError
+from pydantic_settings import TomlConfigSettingsSource
 from torch import nn
 from transformers import PretrainedConfig, PreTrainedModel
 
-from heretic.config import Settings
+from heretic.config import Settings, default_layer_module_targets
 from heretic.model import Model
 
 
@@ -227,7 +231,7 @@ class LayerModuleTargetsTest(unittest.TestCase):
                 "mlp.down_proj": ["self_attn.o_proj"],
             },
         )
-        with self.assertRaisesRegex(ValueError, "already assigned"):
+        with self.assertRaisesRegex(ValueError, "can only belong to one component"):
             model.get_layer_modules(0)
 
     def test_wrapped_projection_resolves(self):
@@ -288,6 +292,54 @@ class LayerModuleTargetsTest(unittest.TestCase):
         model = make_model([CustomLayer()], {"attn.o_proj": ["attention"]})
         with self.assertRaisesRegex(ValueError, "2D weight matrix"):
             model.get_layer_modules(0)
+
+    def test_unknown_hidden_size_skips_size_validation(self):
+        layer = CustomLayer()
+        layer.feedforward.down_proj = nn.Linear(8, 8)
+        model = make_model([layer], {"mlp.down_proj": ["feedforward.down_proj"]})
+        model.model.config.hidden_size = None
+        found = model.get_layer_modules(0)
+        self.assertIs(found["mlp.down_proj"][0], layer.feedforward.down_proj)
+
+    def test_default_targets_are_not_size_validated(self):
+        layer = StandardLayer()
+        layer.self_attn.o_proj = nn.Linear(8, 8)
+        model = make_model([layer])
+        found = model.get_layer_modules(0)
+        self.assertIs(found["attn.o_proj"][0], layer.self_attn.o_proj)
+
+    def test_module_order_follows_the_model_not_the_pattern_order(self):
+        layer = nn.Module()
+        experts = nn.ModuleList([nn.Linear(8, 4) for _ in range(3)])
+        layer.experts = experts
+        # Patterns listed in reverse of registration order, with overlap.
+        model = make_model(
+            [layer], {"mlp.down_proj": ["experts.2", "experts.*", "experts.0"]}
+        )
+        for _ in range(2):
+            found = model.get_layer_modules(0)["mlp.down_proj"]
+            self.assertEqual(list(found), list(experts))
+
+    def test_component_order_follows_configuration(self):
+        model = make_model(
+            [CustomLayer()],
+            {
+                "mlp.down_proj": ["feedforward.down_proj"],
+                "attn.o_proj": ["attention.o_proj"],
+            },
+        )
+        self.assertEqual(
+            list(model.get_layer_modules(0)), ["mlp.down_proj", "attn.o_proj"]
+        )
+
+
+class DefaultConfigurationTest(unittest.TestCase):
+    def test_python_defaults_match_default_toml(self):
+        path = Path(__file__).resolve().parent.parent / "config.default.toml"
+        from_toml = TomlConfigSettingsSource(Settings, toml_file=path)()[
+            "layer_module_targets"
+        ]
+        self.assertEqual(from_toml, default_layer_module_targets())
 
 
 if __name__ == "__main__":

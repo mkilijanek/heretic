@@ -32,11 +32,17 @@ from transformers.generation import (
     GenerateDecoderOnlyOutput,
 )
 
-from .config import QuantizationMethod, Settings
+from .config import QuantizationMethod, Settings, default_layer_module_targets
 from .system import empty_cache
 from .utils import Prompt, batchify, format_exception, print
 
 SHARDED_GGUF_PATTERN = re.compile(r"-\d{5}-of-\d{5}\.gguf$", re.IGNORECASE)
+
+DEFAULT_LAYER_MODULE_PATTERNS = frozenset(
+    pattern
+    for patterns in default_layer_module_targets().values()
+    for pattern in patterns
+)
 
 
 def get_model_class(
@@ -646,60 +652,85 @@ class Model:
     def _named_selectable_layer_modules(
         layer: Module,
     ) -> Iterator[tuple[str, Module]]:
-        peft_wrapper_prefixes: list[str] = []
+        # named_modules() is a depth-first pre-order traversal, so all descendants
+        # of a wrapper directly follow it and a single active prefix suffices.
+        wrapper_prefix: str | None = None
 
         for name, module in layer.named_modules():
-            if any(name.startswith(prefix) for prefix in peft_wrapper_prefixes):
-                continue
+            if wrapper_prefix is not None:
+                if name.startswith(wrapper_prefix):
+                    continue
+                wrapper_prefix = None
 
             if isinstance(module, BaseTunerLayer):
                 # Treat PEFT wrappers as leaves. Their base layer and adapter modules
                 # are implementation details, not additional modifiable projections.
-                peft_wrapper_prefixes.append(f"{name}." if name else "")
+                wrapper_prefix = f"{name}." if name else ""
 
             yield name, module
 
     def get_layer_modules(self, layer_index: int) -> dict[str, list[Module]]:
-        layer = self.get_layers()[layer_index]
+        """
+        Returns the modifiable modules of a layer, grouped by component.
 
-        modules: dict[str, list[Module]] = {}
-        for component, patterns in self.settings.layer_module_targets.items():
-            for name, module in self._named_selectable_layer_modules(layer):
-                if not any(fnmatchcase(name, pattern) for pattern in patterns):
-                    continue
-                weight = getattr(module, "weight", None)
-                if weight is None:
-                    weight = getattr(
-                        getattr(module, "base_layer", None), "weight", None
-                    )
-                if not isinstance(weight, Tensor) or weight.ndim != 2:
-                    raise ValueError(
-                        f"Module {name!r} in layer {layer_index} "
-                        "must have a 2D weight matrix"
-                    )
-                config = getattr(self.model.config, "text_config", None)
-                hidden_size = getattr(config or self.model.config, "hidden_size", None)
+        The layer is traversed once. Within a component, modules are ordered by
+        their position in ``named_modules()`` (module registration order), not by
+        the order of the patterns that matched them, and each module appears once
+        even if several patterns match it. Module indices are therefore stable
+        between calls for the same model. Components appear in the order of
+        ``layer_module_targets``. A module matched by two components is an error.
+        """
+        layer = self.get_layers()[layer_index]
+        targets = self.settings.layer_module_targets
+
+        model_config = getattr(self.model, "config", None)
+        text_config = getattr(model_config, "text_config", None)
+        hidden_size = getattr(text_config or model_config, "hidden_size", None)
+
+        modules: dict[str, list[Module]] = {component: [] for component in targets}
+
+        for name, module in self._named_selectable_layer_modules(layer):
+            matched = {
+                component: [p for p in patterns if fnmatchcase(name, p)]
+                for component, patterns in targets.items()
+            }
+            matched = {c: ps for c, ps in matched.items() if ps}
+            if not matched:
+                continue
+            if len(matched) > 1:
+                raise ValueError(
+                    f"Module {name!r} in layer {layer_index} is assigned to "
+                    f"{list(matched)}, but can only belong to one component"
+                )
+            ((component, matching_patterns),) = matched.items()
+
+            weight = getattr(module, "weight", None)
+            if weight is None:
+                weight = getattr(getattr(module, "base_layer", None), "weight", None)
+            if not isinstance(weight, Tensor) or weight.ndim != 2:
+                raise ValueError(
+                    f"Module {name!r} in layer {layer_index} "
+                    "must have a 2D weight matrix"
+                )
+
+            # The built-in targets are trusted (and models can have unusual
+            # configs, e.g. nested or without hidden_size). Only user-supplied
+            # patterns are checked, and only if the residual stream size is known.
+            if hidden_size is not None and any(
+                p not in DEFAULT_LAYER_MODULE_PATTERNS for p in matching_patterns
+            ):
                 projection = getattr(module, "base_layer", module)
                 out_features = getattr(projection, "out_features", None)
-                if hidden_size is None or out_features != hidden_size:
+                if out_features != hidden_size:
                     raise ValueError(
                         f"Module {name!r} in layer {layer_index} has "
                         f"out_features={out_features!r}; expected {hidden_size!r} "
                         "(residual stream size)"
                     )
-                owners = [
-                    existing_component
-                    for existing_component, existing_modules in modules.items()
-                    if any(existing is module for existing in existing_modules)
-                ]
-                if owners:
-                    if owners != [component]:
-                        raise ValueError(
-                            f"Module {name!r} in layer {layer_index} is already "
-                            f"assigned to {owners}, cannot assign it to {component!r}"
-                        )
-                    continue
-                modules.setdefault(component, []).append(module)
+
+            modules[component].append(module)
+
+        modules = {component: mods for component, mods in modules.items() if mods}
 
         if not modules:
             candidates = [

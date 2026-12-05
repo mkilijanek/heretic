@@ -13,6 +13,7 @@ from tokenizers.pre_tokenizers import Whitespace
 from torch import Tensor, nn
 from transformers import PreTrainedTokenizerFast
 
+from heretic.config import default_layer_module_targets
 from heretic.model import Model, _select_final_token_activations
 from heretic.utils import Prompt
 
@@ -92,7 +93,14 @@ class ModuleIOTests(unittest.TestCase):
         model.model = cast(Any, _TinyModel(embeddings, weight, flatten=flatten))
         model.tokenizer = _make_tokenizer()
         model.supports_system_role = True
-        model.settings = cast(Any, SimpleNamespace(response_prefix="", batch_size=2))
+        model.settings = cast(
+            Any,
+            SimpleNamespace(
+                response_prefix="",
+                batch_size=2,
+                layer_module_targets=default_layer_module_targets(),
+            ),
+        )
         return model, embeddings, weight
 
     def _prompts(self) -> list[Prompt]:
