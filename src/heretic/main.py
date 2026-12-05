@@ -88,6 +88,7 @@ from .config import (
     QuantizationMethod,
 )
 from .evaluator import Evaluator
+from .hub_session import HubSession
 from .model import Model, get_model_class
 from .modifier import load_and_init_modifiers
 from .plugin import Context, is_builtin_plugin
@@ -435,6 +436,7 @@ def run():
             backend = JournalFileBackend(study_checkpoint_file, lock_obj=lock_obj)
             storage = JournalStorage(backend)
 
+    hub_session = HubSession()
     model = Model(settings)
     print()
     print_memory_usage()
@@ -1151,29 +1153,12 @@ def run():
                                 reset_trial_model()
 
                         case "upload":
-                            # We don't use huggingface_hub.login() because that stores the token on disk,
-                            # and since this program will often be run on rented or shared GPU servers,
-                            # it's better to not persist credentials.
-                            token = huggingface_hub.get_token()
-                            if not token:
-                                # NOTE: Unlike for most other values obtained from interactive inputs, it is
-                                #       not possible to set the token via the settings. This is a security
-                                #       precaution to prevent exporting the token under all circumstances.
-                                #       For scripting, the correct way to set the token is through the HF_TOKEN
-                                #       environment variable, or through the HF token file.
-                                token = questionary.password(
-                                    "Hugging Face access token:"
-                                ).ask()
-                            if not token:
-                                continue
-
-                            user = huggingface_hub.whoami(token)
-                            fullname = user.get(
-                                "fullname",
-                                user.get("name", "unknown user"),
+                            authentication = hub_session.authenticate(
+                                interactive=settings.model_action is None
                             )
-                            email = user.get("email", "no email found")
-                            print(f"Logged in as [bold]{fullname} ({email})[/]")
+                            if authentication is None:
+                                continue
+                            user, token = authentication
 
                             repo_id = ask_if_unset(
                                 settings.upload_repo_id,
