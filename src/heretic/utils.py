@@ -417,7 +417,14 @@ def create_model_card(
         if tag not in tags:
             tags.append(tag)
     data.tags = tags
-    if is_hf_path(settings.model):
+    if settings.gguf_file is not None:
+        # The source card belongs to the GGUF repository, which already names the
+        # original base model, and the exported model is safetensors, not GGUF.
+        if "gguf" in data.tags:
+            data.tags.remove("gguf")
+        if data.library_name == "gguf":
+            data.library_name = None
+    elif is_hf_path(settings.model):
         data.base_model = settings.model
     if is_adapter:
         data.library_name = "peft"

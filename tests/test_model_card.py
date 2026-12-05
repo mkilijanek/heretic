@@ -99,3 +99,25 @@ class ModelCardTests(unittest.TestCase):
         assert card is not None
         self.assertEqual(card.data.to_dict()["tags"], ["heretic", "custom"])
         intro.assert_called_once_with(settings, modifier, trial, False)
+
+    def test_gguf_source_keeps_its_base_model_and_drops_gguf_identity(self):
+        settings = Settings.model_construct(
+            model="owner/base-GGUF", gguf_file="base.Q4_K_M.gguf", upload_tags=[]
+        )
+        original = ModelCard(
+            "---\nbase_model: owner/original\nlibrary_name: gguf\n"
+            "tags: [gguf, existing]\n---\nBody"
+        )
+        with (
+            patch(
+                "heretic.utils.huggingface_hub.ModelCard.load", return_value=original
+            ),
+            patch("heretic.utils.get_readme_intro", return_value="Run metrics\n"),
+        ):
+            card = create_model_card(settings, cast(Any, object()), cast(Any, object()))
+        assert card is not None
+        data = card.data.to_dict()
+        self.assertEqual(data["base_model"], "owner/original")
+        self.assertNotIn("library_name", data)
+        self.assertNotIn("gguf", data["tags"])
+        self.assertIn("heretic", data["tags"])
