@@ -203,6 +203,11 @@ def _config_path() -> str:
 class Settings(BaseSettings):
     model: str = Field(description="Hugging Face model ID, or path to model on disk.")
 
+    gguf_file: str | None = Field(
+        default=None,
+        description="Explicit GGUF filename inside the model repository/directory. Loaded as dense reconstructed weights, not the original full-precision model. Cannot be combined with bitsandbytes quantization.",
+    )
+
     model_commit: str | None = Field(
         default=None,
         description="Hugging Face commit hash of the model.",

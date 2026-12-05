@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2025-2026  Philipp Emanuel Weidmann <pew@worldwidemann.com> + contributors
 
+import re
 from collections.abc import Callable
 from contextlib import suppress
 from datetime import datetime, timezone
@@ -18,6 +19,7 @@ from transformers import (
     AutoTokenizer,
     BatchEncoding,
     BitsAndBytesConfig,
+    GgufConfig,
     PretrainedConfig,
     PreTrainedModel,
     PreTrainedTokenizerBase,
@@ -32,11 +34,22 @@ from .config import QuantizationMethod, Settings
 from .system import empty_cache
 from .utils import Prompt, batchify, format_exception, print
 
+SHARDED_GGUF_PATTERN = re.compile(r"-\d{5}-of-\d{5}\.gguf$", re.IGNORECASE)
+
 
 def get_model_class(
     model: str,
+    gguf_file: str | None = None,
+    revision: str | None = None,
 ) -> type[AutoModelForImageTextToText] | type[AutoModelForCausalLM]:
-    configs = PretrainedConfig.get_config_dict(model)
+    # A GGUF repo has no config.json. The architecture lives in the file,
+    # so the same gguf_file passed to from_pretrained has to be passed here.
+    config_kwargs = {}
+    if gguf_file is not None:
+        config_kwargs["gguf_file"] = gguf_file
+    if revision is not None:
+        config_kwargs["revision"] = revision
+    configs = PretrainedConfig.get_config_dict(model, **config_kwargs)
 
     if any(("vision_config" in config) for config in configs):
         return AutoModelForImageTextToText
@@ -196,6 +209,11 @@ class Model:
     dtype: torch.dtype
     # Whether the model's chat template accepts a system role (see __init__).
     supports_system_role: bool
+    # Hub id or local directory passed to from_pretrained. A single local GGUF
+    # file uses its parent directory, which is what Transformers accepts.
+    pretrained_model_id: str
+    # Set for a GGUF-only checkpoint. None means a normal safetensors load.
+    gguf_file: str | None
 
     def __init__(self, settings: Settings):
         self.settings = settings
@@ -205,6 +223,11 @@ class Model:
         if settings.model_commit is not None:
             self.revision_kwargs["revision"] = settings.model_commit
 
+        # Resolve before the tokenizer load. A GGUF-only repo has no
+        # config.json or tokenizer files, so from_pretrained without
+        # gguf_file fails with an unrelated sentencepiece/tiktoken error.
+        self._bind_checkpoint()
+
         print()
         print(f"Loading model [bold]{settings.model}[/]...")
 
@@ -213,16 +236,22 @@ class Model:
         self.tokenizer = cast(
             PreTrainedTokenizerBase,
             AutoTokenizer.from_pretrained(
-                settings.model,
+                self.pretrained_model_id,
                 **self.revision_kwargs,
+                **self._gguf_file_kwargs(),
             ),
         )
 
         # Multimodal models have a processor we'll want to save.
+        # A GGUF-only checkpoint has no processor files. A projector, when
+        # the repo has one, is a separate mmproj file and is not loaded.
         self.processor = None
-        if get_model_class(settings.model) == AutoModelForImageTextToText:
+        if (
+            self.gguf_file is None
+            and get_model_class(self.pretrained_model_id) == AutoModelForImageTextToText
+        ):
             self.processor = AutoProcessor.from_pretrained(
-                settings.model,
+                self.pretrained_model_id,
                 **self.revision_kwargs,
             )
 
@@ -255,24 +284,19 @@ class Model:
             print(f"* Trying dtype [bold]{dtype}[/]...")
 
             try:
-                quantization_config = self._get_quantization_config(dtype)
-
-                extra_kwargs = {}
-                # Only include quantization_config if it's not None
-                # (some models like gpt-oss have issues with explicit None).
-                if quantization_config is not None:
-                    extra_kwargs["quantization_config"] = quantization_config
-
-                self.model = get_model_class(settings.model).from_pretrained(
-                    settings.model,
+                self.model = get_model_class(
+                    self.pretrained_model_id,
+                    gguf_file=self.gguf_file,
+                    **self.revision_kwargs,
+                ).from_pretrained(
+                    self.pretrained_model_id,
                     dtype=dtype,
                     device_map=settings.device_map,
                     max_memory=self.max_memory,
                     trust_remote_code=True
                     if settings.model in self.trusted_models
                     else None,
-                    **self.revision_kwargs,
-                    **extra_kwargs,
+                    **self._model_load_kwargs(dtype),
                 )
 
                 self.dtype = self.model.dtype
@@ -318,7 +342,9 @@ class Model:
 
                 continue
 
-            if settings.quantization == QuantizationMethod.BNB_4BIT:
+            if self.gguf_file is not None:
+                print("* Dequantized GGUF checkpoint to dense weights")
+            elif settings.quantization == QuantizationMethod.BNB_4BIT:
                 print("* Quantized to 4-bit precision")
 
             break
@@ -396,6 +422,70 @@ class Model:
             if ("lora_A" in name or "lora_B" in name) and hasattr(module, "weight"):
                 torch.nn.init.zeros_(module.weight)
 
+    def _bind_checkpoint(self) -> None:
+        """
+        Point this model at ``settings.model``.
+
+        ``loaded_from`` is the settings string this bind used. ``reset_model``
+        compares it so swapping in ``evaluate_model`` reloads.
+        """
+        key = (self.settings.model, self.settings.gguf_file)
+        # The resolution is purely a function of these two settings, so it is
+        # cached. Trial reloads do not repeat validation or the warning.
+        if getattr(self, "_bound_key", None) == key:
+            return
+        self.loaded_from = self.settings.model
+        self.pretrained_model_id = self.settings.model
+        self.gguf_file = self.settings.gguf_file
+        if self.gguf_file is None:
+            self._bound_key = key
+            return
+        if self.settings.quantization != QuantizationMethod.NONE:
+            raise ValueError(
+                "gguf_file cannot be combined with bitsandbytes quantization; GGUF weights are dequantized on load"
+            )
+        if SHARDED_GGUF_PATTERN.search(self.gguf_file):
+            raise ValueError(
+                f"'{self.gguf_file}' is one shard of a multi-file GGUF checkpoint, "
+                "which cannot be loaded. Set gguf_file to a single, "
+                "non-sharded GGUF file."
+            )
+        self._bound_key = key
+        print(
+            "[yellow]WARNING: "
+            f"[bold]{self.gguf_file}[/] will be loaded as a dequantized dense "
+            "reconstruction, not the original full-precision weights. Saving "
+            "writes that reconstruction as safetensors.[/]"
+        )
+
+    def _gguf_file_kwargs(self) -> dict[str, Any]:
+        """``gguf_file`` for both the tokenizer and the model, or nothing."""
+        if self.gguf_file is None:
+            return {}
+        return {"gguf_file": self.gguf_file}
+
+    def _model_load_kwargs(self, dtype: str) -> dict[str, Any]:
+        """
+        Keyword arguments for ``AutoModelForCausalLM.from_pretrained``.
+
+        A GGUF load passes ``gguf_file`` and ``GgufConfig(dequantize=True)``.
+        Dequantization is what yields ordinary ``Linear`` weights Heretic can
+        edit and save. bitsandbytes is a different ``quantization_config`` and
+        cannot be combined with ``gguf_file``.
+        """
+        kwargs: dict[str, Any] = dict(self.revision_kwargs)
+        kwargs.update(self._gguf_file_kwargs())
+        if self.gguf_file is not None:
+            kwargs["quantization_config"] = GgufConfig(dequantize=True)
+            return kwargs
+
+        quantization_config = self._get_quantization_config(dtype)
+        # Only include quantization_config if it's not None
+        # (some models like gpt-oss have issues with explicit None).
+        if quantization_config is not None:
+            kwargs["quantization_config"] = quantization_config
+        return kwargs
+
     def _get_quantization_config(self, dtype: str) -> BitsAndBytesConfig | None:
         """
         Creates quantization config based on settings.
@@ -425,8 +515,13 @@ class Model:
         # Guard against calling this method at the wrong time.
         assert isinstance(self.model, PeftModel)
 
-        # Check if we need special handling for quantized models
-        if self.settings.quantization == QuantizationMethod.BNB_4BIT:
+        # A GGUF checkpoint was dequantized to dense Linear weights, so it
+        # merges like any other full-precision model. bitsandbytes is not
+        # applied on that path (Transformers rejects the combination).
+        if (
+            self.settings.quantization == QuantizationMethod.BNB_4BIT
+            and self.gguf_file is None
+        ):
             # Quantized models need special handling - we must reload the base model
             # in full precision to merge the LoRA adapters
 
@@ -488,7 +583,13 @@ class Model:
         if self.model is not None:
             current_model = getattr(self.model.config, "name_or_path", None)
 
-        if current_model == self.settings.model and not self.needs_reload:
+        if (
+            self.model is not None
+            and current_model == self.pretrained_model_id
+            and self.loaded_from == self.settings.model
+            and self.gguf_file == self.settings.gguf_file
+            and not self.needs_reload
+        ):
             # Reset LoRA adapters to zero (identity transformation).
             # Zeroing A as well ensures that adapter weights of modules not modified
             # by the next trial don't depend on what previous trials did.
@@ -501,25 +602,22 @@ class Model:
         self.model = None
         empty_cache()
 
-        quantization_config = self._get_quantization_config(
-            str(self.dtype).split(".")[-1]
-        )
+        # settings.model may have been swapped for evaluate_model.
+        self._bind_checkpoint()
 
-        # Build kwargs, only include quantization_config if it's not None.
-        extra_kwargs = {}
-        if quantization_config is not None:
-            extra_kwargs["quantization_config"] = quantization_config
-
-        self.model = get_model_class(self.settings.model).from_pretrained(
-            self.settings.model,
+        self.model = get_model_class(
+            self.pretrained_model_id,
+            gguf_file=self.gguf_file,
+            **self.revision_kwargs,
+        ).from_pretrained(
+            self.pretrained_model_id,
             dtype=self.dtype,
             device_map=self.settings.device_map,
             max_memory=self.max_memory,
             trust_remote_code=True
             if self.settings.model in self.trusted_models
             else None,
-            **self.revision_kwargs,
-            **extra_kwargs,
+            **self._model_load_kwargs(str(self.dtype).split(".")[-1]),
         )
 
         check_model_resident(self.model)

@@ -1,3 +1,6 @@
+# Optional filename inside --model repository/directory. Dequantizes to dense weights.
+# gguf_file = "model-Q8_0.gguf"
+
 # Rename this file to config.toml, place it in the working directory
 # that you run Heretic from, and edit the configuration to your liking.
 
@@ -243,6 +246,7 @@ column = "text"
 score_name = "Refusals (Classifier)"
 
 # Hugging Face model ID, or path to a text-classification model on disk.
+# gguf_file = "model-Q8_0.gguf"  # Dequantizes GGUF to dense weights.
 model = "VINAY-UMRETHE/Refusal-Classifier-V2"
 
 # Hugging Face commit hash of the classifier model.
