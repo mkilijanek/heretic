@@ -1,0 +1,12 @@
+# Remote judge calls send prompts and responses to the configured endpoint.
+# Set OPENAI_API_KEY and OPENAI_BASE_URL in the environment.
+# WARNING: harmful prompts and the model's responses are sent to this endpoint.
+# Select an endpoint/model supporting logprobs and top_logprobs. If logprobs are
+# unavailable, a hard yes/no is parsed from the reply; anything else is an error.
+scorers = [
+    { plugin = "heretic.scorers.llm_judge.BinaryLLMJudge", optimization = "minimize" },
+    { plugin = "heretic.scorers.kl_divergence.KLDivergence", optimization = "minimize" },
+]
+
+[scorer.BinaryLLMJudge]
+judge_model = "your-judge-model"
