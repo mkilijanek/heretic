@@ -6,7 +6,7 @@ from collections.abc import Callable, Iterator
 from contextlib import suppress
 from datetime import datetime, timezone
 from fnmatch import fnmatchcase
-from typing import Any, TypeAlias, cast
+from typing import Any, TypeAlias, TypeVar, cast
 
 import torch
 from peft import LoraConfig, PeftModel, get_peft_model
@@ -34,7 +34,7 @@ from transformers.generation import (
 
 from .config import QuantizationMethod, Settings, default_layer_module_targets
 from .system import empty_cache
-from .utils import Prompt, batchify, format_exception, print
+from .utils import Prompt, format_exception, print
 
 SHARDED_GGUF_PATTERN = re.compile(r"-\d{5}-of-\d{5}\.gguf$", re.IGNORECASE)
 
@@ -208,6 +208,9 @@ def chat_template_supports_system_role(tokenizer: PreTrainedTokenizerBase) -> bo
 ModuleIO: TypeAlias = list[dict[str, dict[int, tuple[Tensor, Tensor]]]]
 
 
+BatchResult = TypeVar("BatchResult")
+
+
 class Model:
     model: PreTrainedModel | PeftModel
     tokenizer: PreTrainedTokenizerBase
@@ -225,6 +228,7 @@ class Model:
 
     def __init__(self, settings: Settings):
         self.settings = settings
+        self._batch_sizes: dict[str, int] = {}
         self.needs_reload = False
 
         self.revision_kwargs = {}
@@ -866,22 +870,71 @@ class Model:
             skip_special_tokens=skip_special_tokens,
         )
 
+    @property
+    def has_adapted_batch_sizes(self) -> bool:
+        return bool(self._batch_sizes)
+
+    def _batched(
+        self, prompts: list[Prompt], key: str, fn: Callable[[list[Prompt]], BatchResult]
+    ) -> Iterator[BatchResult]:
+        """
+        Yield results in order, retrying only failed batches after OOM.
+
+        The effective batch size can therefore differ between operations and
+        between hardware, which changes padding and floating-point grouping.
+        The stored `batch_size` is only the initial size.
+        """
+        index = 0
+        while index < len(prompts):
+            initial = self.settings.batch_size or min(100, self.settings.max_batch_size)
+            size = min(self._batch_sizes.get(key, initial), len(prompts) - index)
+            try:
+                result = fn(prompts[index : index + size])
+            except (RuntimeError, MemoryError) as error:
+                is_oom = (
+                    isinstance(error, (torch.OutOfMemoryError, MemoryError))
+                    or "out of memory" in str(error).lower()
+                )
+                if not is_oom or size <= 1:
+                    raise
+                if self.settings.reproduce is not None:
+                    raise RuntimeError(
+                        "Cannot reduce the batch size during reproduction without "
+                        "changing numerical results. Free device memory and retry."
+                    ) from error
+                # Do not recover inside the except block: while it is active,
+                # the exception's traceback keeps the tensors of the failed
+                # batch alive, which would defeat freeing the memory.
+                failed_size = size
+            else:
+                yield result
+                index += size
+                continue
+
+            if not self.has_adapted_batch_sizes:
+                print(
+                    "* Reproducibility metadata is unavailable after automatic batch reduction."
+                )
+            self._batch_sizes[key] = max(1, failed_size // 2)
+            empty_cache()
+            print(f"* Reducing {key} batch size to {self._batch_sizes[key]} after OOM")
+
     def get_responses_batched(
         self,
         prompts: list[Prompt],
         skip_special_tokens: bool = False,
     ) -> list[str]:
-        responses = []
-
-        for batch in batchify(prompts, self.settings.batch_size):
-            responses.extend(
-                self.get_responses(
-                    batch,
-                    skip_special_tokens=skip_special_tokens,
-                )
+        return [
+            response
+            for batch in self._batched(
+                prompts,
+                "responses",
+                lambda batch: self.get_responses(
+                    batch, skip_special_tokens=skip_special_tokens
+                ),
             )
-
-        return responses
+            for response in batch
+        ]
 
     def get_residuals(
         self,
@@ -1034,17 +1087,18 @@ class Model:
         prompts: list[Prompt],
         winsorization_quantile: float = 1.0,
     ) -> Tensor:
-        residuals = []
-
-        for batch in batchify(prompts, self.settings.batch_size):
-            residuals.append(
-                self.get_residuals(
-                    batch,
-                    winsorization_quantile=winsorization_quantile,
+        return torch.cat(
+            list(
+                self._batched(
+                    prompts,
+                    "residuals",
+                    lambda batch: self.get_residuals(
+                        batch, winsorization_quantile=winsorization_quantile
+                    ),
                 )
-            )
-
-        return torch.cat(residuals, dim=0)
+            ),
+            dim=0,
+        )
 
     def get_residuals_mean(
         self,
@@ -1057,12 +1111,13 @@ class Model:
         running_sum = None
         total_count = 0
 
-        for batch in batchify(prompts, self.settings.batch_size):
-            batch_residuals = self.get_residuals(
-                batch,
-                winsorization_quantile=winsorization_quantile,
-            )
-
+        for batch_residuals in self._batched(
+            prompts,
+            "residuals",
+            lambda batch: self.get_residuals(
+                batch, winsorization_quantile=winsorization_quantile
+            ),
+        ):
             # Accumulate in high precision on CPU to reduce peak VRAM usage.
             batch_sum = batch_residuals.sum(dim=0, dtype=torch.float64).cpu()
 
@@ -1178,10 +1233,9 @@ class Model:
         # can depend on the prompt (in particular for MoE models).
         # In practice, inhomogeneous results should be very rare, but to be fully
         # generic, this logic is required.
-        module_io_batches: list[ModuleIO] = [
-            self.get_module_io(batch)
-            for batch in batchify(prompts, self.settings.batch_size)
-        ]
+        module_io_batches = list(
+            self._batched(prompts, "module_io", self.get_module_io)
+        )
 
         module_io: ModuleIO = []
 
@@ -1257,12 +1311,7 @@ class Model:
         return logits
 
     def get_logits_batched(self, prompts: list[Prompt]) -> Tensor:
-        logits = []
-
-        for batch in batchify(prompts, self.settings.batch_size):
-            logits.append(self.get_logits(batch))
-
-        return torch.cat(logits, dim=0)
+        return torch.cat(list(self._batched(prompts, "logits", self.get_logits)), dim=0)
 
     def stream_chat_response(self, chat: list[dict[str, str]]) -> str:
         chat = self._apply_system_role(chat)
