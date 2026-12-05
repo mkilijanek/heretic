@@ -21,6 +21,7 @@ def make_settings(dtypes: list[str]) -> SimpleNamespace:
         device_map=None,
         system_prompt="",
         quantization=QuantizationMethod.NONE,
+        gguf_file=None,
     )
 
 

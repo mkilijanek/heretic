@@ -114,6 +114,16 @@ from .utils import (
 )
 
 
+def default_upload_name(settings: Settings) -> str:
+    """Default repository name (without owner) for uploading the result."""
+    name = Path(settings.model).name
+    if settings.gguf_file is not None:
+        # "Model-GGUF" is the name of the quantization repository,
+        # but the upload is a safetensors checkpoint.
+        name = re.sub(r"[-_.]?gguf$", "", name, flags=re.IGNORECASE) or name
+    return f"{name}-heretic"
+
+
 def obtain_export_strategy(
     settings: Settings,
     model: Model,
@@ -1166,7 +1176,7 @@ def run():
                                 settings.upload_repo_id,
                                 questionary.text(
                                     "Name of repository:",
-                                    default=f"{user['name']}/{Path(settings.model).name}-heretic",
+                                    default=f"{user['name']}/{default_upload_name(settings)}",
                                 ),
                             )
                             if not repo_id:
@@ -1209,6 +1219,9 @@ def run():
                             ]
                             is_reproducible = (
                                 is_hf_path(settings.model)
+                                # A dequantized GGUF reconstruction cannot be
+                                # reproduced from the repository as-is.
+                                and model.gguf_file is None
                                 and all(
                                     is_dataset_specification_reproducible(specification)
                                     for specification in dataset_specifications
@@ -1317,7 +1330,15 @@ def run():
 
                                 # Must be a Hugging Face Hub repository ID,
                                 # so local paths are excluded.
-                                if is_hf_path(settings.model):
+                                # For a GGUF load the card is the GGUF repository's,
+                                # which already names the original base model, and
+                                # the output is safetensors rather than GGUF.
+                                if model.gguf_file is not None:
+                                    if "gguf" in card.data.tags:
+                                        card.data.tags.remove("gguf")
+                                    if card.data.library_name == "gguf":
+                                        card.data.library_name = None
+                                elif is_hf_path(settings.model):
                                     card.data.base_model = settings.model
 
                                 card.text = (

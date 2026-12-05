@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2025-2026  Philipp Emanuel Weidmann <pew@worldwidemann.com> + contributors
 
+import re
 from collections.abc import Callable
 from contextlib import suppress
 from datetime import datetime, timezone
@@ -32,6 +33,8 @@ from transformers.generation import (
 from .config import QuantizationMethod, Settings
 from .system import empty_cache
 from .utils import Prompt, batchify, format_exception, print
+
+SHARDED_GGUF_PATTERN = re.compile(r"-\d{5}-of-\d{5}\.gguf$", re.IGNORECASE)
 
 
 def get_model_class(
@@ -426,23 +429,33 @@ class Model:
         ``loaded_from`` is the settings string this bind used. ``reset_model``
         compares it so swapping in ``evaluate_model`` reloads.
         """
+        key = (self.settings.model, self.settings.gguf_file)
+        # The resolution is purely a function of these two settings, so it is
+        # cached. Trial reloads do not repeat validation or the warning.
+        if getattr(self, "_bound_key", None) == key:
+            return
         self.loaded_from = self.settings.model
         self.pretrained_model_id = self.settings.model
         self.gguf_file = self.settings.gguf_file
         if self.gguf_file is None:
+            self._bound_key = key
             return
         if self.settings.quantization != QuantizationMethod.NONE:
             raise ValueError(
                 "gguf_file cannot be combined with bitsandbytes quantization; GGUF weights are dequantized on load"
             )
-        bnb = ""
-        if self.settings.quantization == QuantizationMethod.BNB_4BIT:
-            bnb = " bitsandbytes 4-bit is not combined with GGUF loading."
+        if SHARDED_GGUF_PATTERN.search(self.gguf_file):
+            raise ValueError(
+                f"'{self.gguf_file}' is one shard of a multi-file GGUF checkpoint, "
+                "which cannot be loaded. Set gguf_file to a single, "
+                "non-sharded GGUF file."
+            )
+        self._bound_key = key
         print(
             "[yellow]WARNING: "
             f"[bold]{self.gguf_file}[/] will be loaded as a dequantized dense "
             "reconstruction, not the original full-precision weights. Saving "
-            f"writes that reconstruction as safetensors.{bnb}[/]"
+            "writes that reconstruction as safetensors.[/]"
         )
 
     def _gguf_file_kwargs(self) -> dict[str, Any]:
