@@ -2,13 +2,15 @@
 # Copyright (C) 2025-2026  Philipp Emanuel Weidmann <pew@worldwidemann.com> + contributors
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from contextlib import suppress
 from datetime import datetime, timezone
+from fnmatch import fnmatchcase
 from typing import Any, TypeAlias, cast
 
 import torch
 from peft import LoraConfig, PeftModel, get_peft_model
+from peft.tuners.tuners_utils import BaseTunerLayer
 from torch import FloatTensor, LongTensor, Tensor
 from torch.nn import Module, ModuleList
 from torch.utils.hooks import RemovableHandle
@@ -30,11 +32,17 @@ from transformers.generation import (
     GenerateDecoderOnlyOutput,
 )
 
-from .config import QuantizationMethod, Settings
+from .config import QuantizationMethod, Settings, default_layer_module_targets
 from .system import empty_cache
 from .utils import Prompt, batchify, format_exception, print
 
 SHARDED_GGUF_PATTERN = re.compile(r"-\d{5}-of-\d{5}\.gguf$", re.IGNORECASE)
+
+DEFAULT_LAYER_MODULE_PATTERNS = frozenset(
+    pattern
+    for patterns in default_layer_module_targets().values()
+    for pattern in patterns
+)
 
 
 def get_model_class(
@@ -640,85 +648,104 @@ class Model:
         # Text-only models.
         return model.model.layers  # ty: ignore[unresolved-attribute, invalid-return-type]
 
+    @staticmethod
+    def _named_selectable_layer_modules(
+        layer: Module,
+    ) -> Iterator[tuple[str, Module]]:
+        # named_modules() is a depth-first pre-order traversal, so all descendants
+        # of a wrapper directly follow it and a single active prefix suffices.
+        wrapper_prefix: str | None = None
+
+        for name, module in layer.named_modules():
+            if wrapper_prefix is not None:
+                if name.startswith(wrapper_prefix):
+                    continue
+                wrapper_prefix = None
+
+            if isinstance(module, BaseTunerLayer):
+                # Treat PEFT wrappers as leaves. Their base layer and adapter modules
+                # are implementation details, not additional modifiable projections.
+                wrapper_prefix = f"{name}." if name else ""
+
+            yield name, module
+
     def get_layer_modules(self, layer_index: int) -> dict[str, list[Module]]:
+        """
+        Returns the modifiable modules of a layer, grouped by component.
+
+        The layer is traversed once. Within a component, modules are ordered by
+        their position in ``named_modules()`` (module registration order), not by
+        the order of the patterns that matched them, and each module appears once
+        even if several patterns match it. Module indices are therefore stable
+        between calls for the same model. Components appear in the order of
+        ``layer_module_targets``. A module matched by two components is an error.
+        """
         layer = self.get_layers()[layer_index]
+        targets = self.settings.layer_module_targets
 
-        modules = {}
+        model_config = getattr(self.model, "config", None)
+        text_config = getattr(model_config, "text_config", None)
+        hidden_size = getattr(text_config or model_config, "hidden_size", None)
 
-        def try_add(component: str, module: Any):
-            # Only add if it's a proper nn.Module (PEFT can wrap these with LoRA)
-            if isinstance(module, Module):
-                if component not in modules:
-                    modules[component] = []
-                modules[component].append(module)
-            else:
-                # Assert for unexpected types (catches architecture changes)
-                assert not isinstance(module, Tensor), (
-                    f"Unexpected Tensor in {component} - expected nn.Module"
+        modules: dict[str, list[Module]] = {component: [] for component in targets}
+
+        for name, module in self._named_selectable_layer_modules(layer):
+            matched = {
+                component: [p for p in patterns if fnmatchcase(name, p)]
+                for component, patterns in targets.items()
+            }
+            matched = {c: ps for c, ps in matched.items() if ps}
+            if not matched:
+                continue
+            if len(matched) > 1:
+                raise ValueError(
+                    f"Module {name!r} in layer {layer_index} is assigned to "
+                    f"{list(matched)}, but can only belong to one component"
+                )
+            ((component, matching_patterns),) = matched.items()
+
+            weight = getattr(module, "weight", None)
+            if weight is None:
+                weight = getattr(getattr(module, "base_layer", None), "weight", None)
+            if not isinstance(weight, Tensor) or weight.ndim != 2:
+                raise ValueError(
+                    f"Module {name!r} in layer {layer_index} "
+                    "must have a 2D weight matrix"
                 )
 
-        # Standard self-attention out-projection (most models).
-        with suppress(Exception):
-            try_add("attn.o_proj", layer.self_attn.o_proj)  # ty: ignore[unresolved-attribute]
+            # The built-in targets are trusted (and models can have unusual
+            # configs, e.g. nested or without hidden_size). Only user-supplied
+            # patterns are checked, and only if the residual stream size is known.
+            if hidden_size is not None and any(
+                p not in DEFAULT_LAYER_MODULE_PATTERNS for p in matching_patterns
+            ):
+                projection = getattr(module, "base_layer", module)
+                out_features = getattr(projection, "out_features", None)
+                if out_features != hidden_size:
+                    raise ValueError(
+                        f"Module {name!r} in layer {layer_index} has "
+                        f"out_features={out_features!r}; expected {hidden_size!r} "
+                        "(residual stream size)"
+                    )
 
-        # Qwen3.5 MoE hybrid layers use GatedDeltaNet (linear attention) instead of
-        # standard self-attention, so self_attn.o_proj doesn't exist on those layers.
-        with suppress(Exception):
-            try_add("attn.o_proj", layer.linear_attn.out_proj)  # ty: ignore[unresolved-attribute]
+            modules[component].append(module)
 
-        # DeepSeek V4.
-        with suppress(Exception):
-            try_add("attn.o_proj", layer.self_attn.o_b_proj)  # ty: ignore[unresolved-attribute]
+        modules = {component: mods for component, mods in modules.items() if mods}
 
-        # Most dense models.
-        with suppress(Exception):
-            try_add("mlp.down_proj", layer.mlp.down_proj)  # ty: ignore[unresolved-attribute]
-
-        # Some MoE models (e.g. Qwen3).
-        with suppress(Exception):
-            for expert in layer.mlp.experts:  # ty:ignore[not-iterable, unresolved-attribute]
-                try_add("mlp.down_proj", expert.down_proj)  # ty: ignore[unresolved-attribute]
-
-        # Shared experts of MoE models (e.g. DeepSeek V4 and GLM 5.3).
-        with suppress(Exception):
-            try_add("mlp.down_proj", layer.mlp.shared_experts.down_proj)  # ty: ignore[unresolved-attribute]
-
-        # Shared expert of MoE models (e.g. Qwen4-Exp).
-        with suppress(Exception):
-            try_add("mlp.down_proj", layer.mlp.shared_expert.down_proj)  # ty: ignore[unresolved-attribute]
-
-        # Phi-3.5-MoE (and possibly others).
-        with suppress(Exception):
-            for expert in layer.block_sparse_moe.experts:  # ty:ignore[not-iterable, unresolved-attribute]
-                try_add("mlp.down_proj", expert.w2)  # ty: ignore[unresolved-attribute]
-
-        # LFM dense operator blocks.
-        with suppress(Exception):
-            try_add("attn.o_proj", layer.conv.out_proj)  # ty: ignore[unresolved-attribute]
-
-        with suppress(Exception):
-            try_add("mlp.down_proj", layer.feed_forward.w2)  # ty: ignore[unresolved-attribute]
-
-        # LFM transformer blocks.
-        with suppress(Exception):
-            try_add("attn.o_proj", layer.self_attn.out_proj)  # ty: ignore[unresolved-attribute]
-
-        with suppress(Exception):
-            for expert in layer.feed_forward.experts:  # ty:ignore[not-iterable, unresolved-attribute]
-                try_add("mlp.down_proj", expert.w2)  # ty: ignore[unresolved-attribute]
-
-        # Granite MoE Hybrid - attention layers with shared_mlp.
-        with suppress(Exception):
-            try_add("mlp.down_proj", layer.shared_mlp.output_linear)  # ty: ignore[unresolved-attribute]
-
-        # Granite MoE Hybrid - MoE layers with experts.
-        with suppress(Exception):
-            for expert in layer.moe.experts:  # ty:ignore[not-iterable, unresolved-attribute]
-                try_add("mlp.down_proj", expert.output_linear)  # ty: ignore[unresolved-attribute]
-
-        # We need at least one module across all components.
-        total_modules = sum(len(mods) for mods in modules.values())
-        assert total_modules > 0, "No modifiable modules found in layer"
+        if not modules:
+            candidates = [
+                f"{name} ({module.in_features}->{module.out_features})"
+                for name, module in layer.named_modules()
+                if isinstance(module, torch.nn.Linear)
+            ]
+            summary = ", ".join(candidates[:20]) or "none"
+            if len(candidates) > 20:
+                summary += ", ..."
+            raise AssertionError(
+                f"No modifiable modules found in layer {layer_index} "
+                f"({type(layer).__name__}). Linear submodules: {summary}. "
+                "Configure layer_module_targets in your TOML configuration file."
+            )
 
         return modules
 

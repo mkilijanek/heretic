@@ -13,6 +13,7 @@ from transformers import (
     SiglipVisionConfig,
 )
 
+from heretic.config import default_layer_module_targets
 from heretic.model import Model
 from heretic.utils import Prompt
 
@@ -74,7 +75,13 @@ class RealResidualFallbackTests(unittest.TestCase):
                 real = cls(config).eval()
                 model = Model.__new__(Model)
                 model.model = real
-                model.settings = cast(Any, SimpleNamespace(offload_outputs_to_cpu=True))
+                model.settings = cast(
+                    Any,
+                    SimpleNamespace(
+                        offload_outputs_to_cpu=True,
+                        layer_module_targets=default_layer_module_targets(),
+                    ),
+                )
                 encoded = {
                     "input_ids": torch.tensor([[5, 6, 7, 8], [9, 10, 11, 12]]),
                     "attention_mask": torch.ones(2, 4, dtype=torch.long),
