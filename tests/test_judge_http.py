@@ -64,7 +64,8 @@ class JudgeHTTPTests(unittest.TestCase):
     def test_malformed_http_payload_cannot_be_scored(self):
         response = completion_json()
         response["choices"][0]["logprobs"] = None
+        response["choices"][0]["message"]["content"] = "maybe"
         with judge_endpoint(lambda body: (200, response)) as (url, _requests):
             scorer, ctx = self.scorer(url)
-            with self.assertRaisesRegex(LLMResponseError, "logprobs"):
+            with self.assertRaisesRegex(LLMResponseError, "neither yes nor no"):
                 scorer.get_score(cast(Any, ctx))

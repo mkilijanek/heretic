@@ -1,8 +1,8 @@
 # Remote judge calls send prompts and responses to the configured endpoint.
 # Set OPENAI_API_KEY and OPENAI_BASE_URL in the environment.
-# Select an endpoint/model supporting logprobs and top_logprobs.
-# Both yes and no must appear among returned alternatives. Configure the
-# endpoint's constrained decoding when needed; missing alternatives are errors.
+# WARNING: harmful prompts and the model's responses are sent to this endpoint.
+# Select an endpoint/model supporting logprobs and top_logprobs. If logprobs are
+# unavailable, a hard yes/no is parsed from the reply; anything else is an error.
 scorers = [
     { plugin = "heretic.scorers.llm_judge.BinaryLLMJudge", optimization = "minimize" },
     { plugin = "heretic.scorers.kl_divergence.KLDivergence", optimization = "minimize" },

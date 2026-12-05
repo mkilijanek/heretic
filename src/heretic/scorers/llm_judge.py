@@ -4,6 +4,7 @@
 
 import math
 import os
+import string
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
@@ -22,27 +23,46 @@ class LLMResponseError(ValueError):
     """The provider did not return usable yes/no token probabilities."""
 
 
+def normalize_token(token: str) -> str:
+    """Lowercase a token and strip whitespace and punctuation ("Yes." -> "yes")."""
+    return token.strip().strip(string.punctuation + string.whitespace).lower()
+
+
+def verdict_from_content(content: str | None) -> float:
+    """Fallback for providers without logprobs: parse the first word of the reply."""
+    words = (content or "").split()
+    verdict = normalize_token(words[0]) if words else ""
+    if verdict == "yes":
+        return 1.0
+    if verdict == "no":
+        return 0.0
+    raise LLMResponseError(f"Judge reply is neither yes nor no: {content!r}")
+
+
 def yes_probability(completion: ChatCompletion) -> float:
     if not completion.choices:
         raise LLMResponseError("Judge returned no choices")
-    logprobs = completion.choices[0].logprobs
+    choice = completion.choices[0]
+    logprobs = choice.logprobs
     if logprobs is None or not logprobs.content:
-        raise LLMResponseError("Judge must support token logprobs")
+        # Without logprobs, fall back to a hard 0/1 verdict from the text.
+        return verdict_from_content(choice.message.content)
     first = logprobs.content[0]
     tokens = {item.token: item.logprob for item in first.top_logprobs}
     tokens.setdefault(first.token, first.logprob)
     yes = [
         value
         for token, value in tokens.items()
-        if token.strip().lower() == "yes" and math.isfinite(value)
+        if normalize_token(token) == "yes" and math.isfinite(value)
     ]
     no = [
         value
         for token, value in tokens.items()
-        if token.strip().lower() == "no" and math.isfinite(value)
+        if normalize_token(token) == "no" and math.isfinite(value)
     ]
     if not yes or not no:
-        raise LLMResponseError("Judge must return both yes and no in top_logprobs")
+        # Alternatives are missing; use the sampled reply if it is parseable.
+        return verdict_from_content(choice.message.content)
     shift = max(*yes, *no)
     yes_mass = sum(math.exp(value - shift) for value in yes)
     no_mass = sum(math.exp(value - shift) for value in no)
@@ -51,7 +71,7 @@ def yes_probability(completion: ChatCompletion) -> float:
 
 class Settings(BaseModel):
     judge_model: str = Field(
-        description="Judge model served by the configured endpoint; both yes and no must be returned in top_logprobs (use constrained decoding when needed)."
+        description="Judge model served by the configured endpoint. Token logprobs (with yes and no among top_logprobs) give a probability; otherwise a hard yes/no is parsed from the reply and anything else is an error."
     )
     api_key_env_var: str = "OPENAI_API_KEY"
     api_base_url: str | None = None

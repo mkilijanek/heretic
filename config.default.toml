@@ -136,6 +136,11 @@ column = "text"
 
 # Plugin-specific settings live in top-level TOML tables.
 #
+# The optional `heretic.scorers.llm_judge.BinaryLLMJudge` scorer (see `config.judge.toml`)
+# sends the evaluation prompts and the model's responses to a third-party,
+# OpenAI-compatible API. Do not use it with data or endpoints you do not trust.
+# Its `judge_model` must be a model available on the configured `api_base_url`;
+# it is not guaranteed to exist on every provider.
 # For scorer plugins, use: `[scorer.<ClassName>]` (and optionally `[scorer.<ClassName>_<instance_name>]` for instance-related config).
 # For modifier plugins, use: `[modifier.<ClassName>]` (and optionally `[modifier.<ClassName>_<instance_name>]` for instance-related config).
 #
