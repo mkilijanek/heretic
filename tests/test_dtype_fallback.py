@@ -48,6 +48,30 @@ class DtypeFallbackTests(unittest.TestCase):
             "retryable",
         )
 
+    def test_dtype_specific_errors_stay_retryable(self) -> None:
+        # These failures depend on the dtype, so the next dtype may succeed.
+        for message in (
+            "bfloat16 is not supported on this GPU",
+            "Unsupported dtype for this operation: BFloat16",
+            "'Tensor' object has no attribute 'to_bfloat16'",
+            "Flash Attention 2 is not supported with float32",
+        ):
+            with self.subTest(message=message):
+                self.assertEqual(
+                    classify_dtype_load_error(RuntimeError(message)), "retryable"
+                )
+
+    def test_unrecognized_architecture_is_non_retryable(self) -> None:
+        self.assertEqual(
+            classify_dtype_load_error(
+                ValueError(
+                    "The checkpoint you are trying to load has model type `foo` "
+                    "but Transformers does not recognize this architecture."
+                )
+            ),
+            "non-retryable",
+        )
+
     def test_stops_after_non_retryable_error(self) -> None:
         tokenizer = SimpleNamespace(pad_token="pad", eos_token="eos")
         model_class = Mock()
