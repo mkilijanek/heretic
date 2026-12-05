@@ -374,21 +374,36 @@ def get_readme_intro(
 
 def create_model_card(
     settings: Settings,
-    modifier: Modifier,
+    modifier: Modifier[Any],
     trial: Trial | FrozenTrial,
     contains_reproducibility_information: bool = False,
     is_adapter: bool = False,
-) -> huggingface_hub.ModelCard:
-    """Extend the source card with run metadata for a local or Hub export."""
-    source = (
-        settings.model
-        if is_hf_path(settings.model)
-        else Path(settings.model) / huggingface_hub.constants.REPOCARD_NAME
-    )
-    try:
-        card = huggingface_hub.ModelCard.load(source)
-    except (OSError, ValueError, huggingface_hub.errors.HfHubHTTPError):
+    allow_missing_source: bool = False,
+) -> huggingface_hub.ModelCard | None:
+    """
+    Extend the source model's card with run metadata for a local or Hub export.
+
+    If the source model has no card, returns None, unless `allow_missing_source`
+    is set, in which case a card containing only the run metadata is created.
+    Any other failure (network errors, authentication errors, corrupt cards)
+    is propagated to the caller.
+    """
+    card: huggingface_hub.ModelCard | None
+    if is_hf_path(settings.model):
+        try:
+            card = huggingface_hub.ModelCard.load(settings.model)
+        except huggingface_hub.errors.EntryNotFoundError:
+            # The repository exists but has no README.
+            card = None
+    else:
+        card_path = Path(settings.model) / huggingface_hub.constants.REPOCARD_NAME
+        card = huggingface_hub.ModelCard.load(card_path) if card_path.exists() else None
+
+    if card is None:
+        if not allow_missing_source:
+            return None
         card = huggingface_hub.ModelCard("")
+
     if card.data is None:
         card.data = huggingface_hub.ModelCardData()
     data = huggingface_hub.ModelCardData(**card.data.to_dict())

@@ -1139,11 +1139,22 @@ def run():
                                 modifier,
                                 trial,
                                 is_adapter=strategy == ExportStrategy.ADAPTER,
+                                allow_missing_source=True,
                             )
-                            card.save(
+                            assert card is not None
+                            card_path = (
                                 Path(save_directory)
                                 / huggingface_hub.constants.REPOCARD_NAME
                             )
+                            if card_path.exists():
+                                # Never overwrite a README that is already present
+                                # (e.g. in a reused directory).
+                                card_path = card_path.with_name("README.heretic.md")
+                                print(
+                                    f"[yellow]{huggingface_hub.constants.REPOCARD_NAME} already exists; "
+                                    f"writing the model card to {card_path.name} instead.[/]"
+                                )
+                            card.save(card_path)
 
                             print(f"Model saved to [bold]{save_directory}[/].")
 
@@ -1319,7 +1330,8 @@ def run():
                                 != "none",
                                 is_adapter=strategy == ExportStrategy.ADAPTER,
                             )
-                            card.push_to_hub(repo_id, token=token)
+                            if card is not None:
+                                card.push_to_hub(repo_id, token=token)
 
                             if reproducibility_information != "none":
                                 # Record the final effective plugin settings so that the
