@@ -65,18 +65,21 @@ def get_model_class(
         return AutoModelForCausalLM
 
 
+# Markers must be specific to failures that no dtype can fix. Generic phrases such
+# as "not supported" or "has no attribute" also occur in dtype-specific errors
+# (e.g. "bfloat16 is not supported on this device"), where falling back to the
+# next dtype is exactly the right thing to do.
 NON_RETRYABLE_DTYPE_ERROR_MARKERS = (
     "cannot be imported",
-    "has no attribute",
+    "does not recognize this architecture",
     "is required by",
+    "module 'torch' has no attribute",
     "model type should be one of",
     "no module named",
     "not a valid torch dtype",
-    "not supported",
     "unexpected keyword argument 'dtype'",
     "unknown dtype",
     "unrecognized configuration class",
-    "unsupported",
 )
 
 
