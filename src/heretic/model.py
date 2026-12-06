@@ -608,9 +608,54 @@ class Model:
             )
         return None
 
+    def _checkpoint_dtype(self) -> torch.dtype | None:
+        """The floating-point dtype declared by the original checkpoint config."""
+        try:
+            configs = PretrainedConfig.get_config_dict(
+                self.pretrained_model_id,
+                **self.revision_kwargs,
+                **self._gguf_file_kwargs(),
+            )
+        except Exception:
+            return None
+
+        config = configs[0] if isinstance(configs, tuple) else configs
+        # Multimodal checkpoints often declare the dtype only on the text model.
+        candidates = [config, config.get("text_config") or {}]
+        for candidate in candidates:
+            for key in ("dtype", "torch_dtype"):
+                value = candidate.get(key)
+                if isinstance(value, str):
+                    dtype = getattr(torch, value, None)
+                    if isinstance(dtype, torch.dtype) and dtype.is_floating_point:
+                        return dtype
+        return None
+
+    def get_export_dtype(self) -> torch.dtype:
+        """The dtype that merged model exports are saved in."""
+        assert self.model is not None
+        export_dtype = self.settings.export_dtype
+
+        if export_dtype == "loaded":
+            return self.model.dtype
+
+        if export_dtype == "checkpoint":
+            dtype = self._checkpoint_dtype()
+            if dtype is None:
+                print(
+                    "* [yellow]The checkpoint does not declare a floating-point "
+                    f"dtype; exporting in the loaded dtype {self.model.dtype}[/]"
+                )
+                return self.model.dtype
+            return dtype
+
+        return getattr(torch, export_dtype)
+
     def get_merged_model(self) -> PreTrainedModel:
         # Guard against calling this method at the wrong time.
         assert isinstance(self.model, PeftModel)
+
+        export_dtype = self.get_export_dtype()
 
         # A GGUF checkpoint was dequantized to dense Linear weights, so it
         # merges like any other full-precision model. bitsandbytes is not
@@ -629,10 +674,12 @@ class Model:
                     adapter_state[name] = param.data.clone().cpu()
 
             # Load base model in full precision on CPU to avoid VRAM issues
-            print("* Loading base model on CPU (this may take a while)...")
+            print(
+                f"* Loading base model in {export_dtype} on CPU (this may take a while)..."
+            )
             base_model = get_model_class(self.settings.model).from_pretrained(
                 self.settings.model,
-                torch_dtype=self.model.dtype,
+                dtype=export_dtype,
                 device_map="cpu",
                 trust_remote_code=True
                 if self.settings.model in self.trusted_models
@@ -660,6 +707,11 @@ class Model:
             # merge_and_unload() modifies self.model in-place, destroying LoRA adapters.
             # Mark for full reload if user switches trials later.
             self.needs_reload = True
+            if merged_model.dtype != export_dtype:
+                # The adapters are merged in the loaded dtype first,
+                # so the conversion rounds the final weights only once.
+                print(f"* Converting merged model to {export_dtype}...")
+                merged_model = merged_model.to(export_dtype)
             return merged_model
 
     def reset_model(self) -> bool:
