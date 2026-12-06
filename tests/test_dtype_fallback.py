@@ -9,7 +9,7 @@ from unittest.mock import Mock, patch
 import torch
 
 from heretic.config import QuantizationMethod, Settings
-from heretic.model import Model, classify_dtype_load_error
+from heretic.model import Model, classify_dtype_load_error, dtype_load_error_hint
 
 
 def make_settings(dtypes: list[str]) -> SimpleNamespace:
@@ -71,6 +71,53 @@ class DtypeFallbackTests(unittest.TestCase):
             ),
             "non-retryable",
         )
+
+    def test_quantized_cpu_dispatch_is_non_retryable_with_hint(self) -> None:
+        # Message raised by Transformers' bitsandbytes quantizer (upstream #527).
+        error = ValueError(
+            "Some modules are dispatched on the CPU or the disk. Make sure you have "
+            "enough GPU RAM to fit the quantized model."
+        )
+        self.assertEqual(classify_dtype_load_error(error), "non-retryable")
+        hint = dtype_load_error_hint(error)
+        assert hint is not None
+        self.assertIn("offload", hint)
+
+    def test_incompatible_remote_code_import_has_hint(self) -> None:
+        # Remote code written for an older Transformers (upstream #529).
+        error = ImportError(
+            "cannot import name 'NEED_SETUP_CACHE_CLASSES_MAPPING' from "
+            "'transformers.generation.utils'"
+        )
+        self.assertEqual(classify_dtype_load_error(error), "non-retryable")
+        hint = dtype_load_error_hint(error)
+        assert hint is not None
+        self.assertIn("older Transformers", hint)
+
+    def test_unrelated_errors_have_no_hint(self) -> None:
+        self.assertIsNone(dtype_load_error_hint(RuntimeError("CUDA out of memory")))
+        self.assertIsNone(
+            dtype_load_error_hint(ModuleNotFoundError("No module named 'mamba_ssm'"))
+        )
+
+    def test_final_error_includes_hint(self) -> None:
+        tokenizer = SimpleNamespace(pad_token="pad", eos_token="eos")
+        model_class = Mock()
+        model_class.from_pretrained.side_effect = ValueError(
+            "Some modules are dispatched on the CPU or the disk."
+        )
+
+        with (
+            patch(
+                "heretic.model.AutoTokenizer.from_pretrained", return_value=tokenizer
+            ),
+            patch("heretic.model.get_model_class", return_value=model_class),
+            patch("heretic.model.empty_cache"),
+        ):
+            with self.assertRaisesRegex(Exception, "offload .* is not supported"):
+                Model(cast(Settings, make_settings(["auto", "float16"])))
+
+        model_class.from_pretrained.assert_called_once()
 
     def test_stops_after_non_retryable_error(self) -> None:
         tokenizer = SimpleNamespace(pad_token="pad", eos_token="eos")

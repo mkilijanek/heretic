@@ -71,6 +71,9 @@ def get_model_class(
 # next dtype is exactly the right thing to do.
 NON_RETRYABLE_DTYPE_ERROR_MARKERS = (
     "cannot be imported",
+    # bitsandbytes refuses to place quantized modules on CPU/disk. The dtype
+    # fallback order never shrinks the quantized weights, so retrying cannot help.
+    "dispatched on the cpu or the disk",
     "does not recognize this architecture",
     "is required by",
     "module 'torch' has no attribute",
@@ -122,6 +125,33 @@ def has_only_state_space_projections(layer: Module) -> bool:
         any(name.startswith(prefix) for prefix in mixer_prefixes)
         for name in linear_names
     )
+
+
+def dtype_load_error_hint(error: Exception) -> str | None:
+    """Actionable advice for load failures that users can fix themselves."""
+    message = format_exception(error).lower()
+
+    if "dispatched on the cpu or the disk" in message:
+        return (
+            "The quantized model does not fit into device memory. Heretic needs "
+            "every weight resident on an accelerator, so CPU/disk offload "
+            "(llm_int8_enable_fp32_cpu_offload) is not supported. Free device "
+            "memory, raise the max_memory limits, spread the model over more "
+            "devices with device_map, or choose a smaller model."
+        )
+
+    if isinstance(error, ImportError) and (
+        "transformers" in message or "trust_remote_code" in message
+    ):
+        return (
+            "The model's custom (remote) code could not import a symbol from the "
+            "installed Transformers version. That code was probably written for an "
+            "older Transformers release. Use a checkpoint whose architecture "
+            "Transformers supports natively, or one whose custom code has been "
+            "updated for the installed Transformers version."
+        )
+
+    return None
 
 
 def check_model_resident(model: PreTrainedModel | PeftModel) -> None:
@@ -323,6 +353,7 @@ class Model:
         self.trusted_models = set()
 
         failures: list[tuple[str, str, str]] = []
+        hints: list[str] = []
 
         for dtype in settings.dtypes:
             print(f"* Trying dtype [bold]{dtype}[/]...")
@@ -382,6 +413,9 @@ class Model:
                     print(
                         f"* [yellow]Stopping dtype fallback: {failure_class} error[/]"
                     )
+                    hint = dtype_load_error_hint(error)
+                    if hint is not None:
+                        hints.append(hint)
                     break
 
                 continue
@@ -398,9 +432,10 @@ class Model:
                 f"- {dtype} [{failure_class}]: {reason}"
                 for dtype, failure_class, reason in failures
             )
-            raise Exception(
-                "Failed to load model with all configured dtypes:\n" + details
-            )
+            message = "Failed to load model with all configured dtypes:\n" + details
+            if hints:
+                message += "\n" + "\n".join(hints)
+            raise Exception(message)
 
         check_model_resident(self.model)
 
