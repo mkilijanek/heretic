@@ -25,6 +25,7 @@ from torch import Tensor
 from .config import DatasetSpecification, SingleDatasetSpecification
 from .config import Settings as HereticSettings
 from .model import Model
+from .response_log import ResponseLog
 from .utils import Prompt, deep_merge_dicts, load_prompts
 
 T = TypeVar("T")
@@ -162,10 +163,20 @@ class Context:
     Acts as a quasi-API for plugins to access Heretic functionality.
     """
 
-    def __init__(self, settings: HereticSettings, model: Model) -> None:
+    def __init__(
+        self,
+        settings: HereticSettings,
+        model: Model,
+        response_log: ResponseLog | None = None,
+        phase: str = "trial",
+        trial: int | None = None,
+    ) -> None:
         self._model = model
         self._settings = settings
         self._responses_cache: dict[tuple[tuple[str, str], ...], list[str]] = {}
+        self._response_log = response_log
+        self._phase = phase
+        self._trial = trial
 
     def _cache_key(self, prompts: list[Prompt]) -> tuple[tuple[str, str], ...]:
         return tuple((p.system, p.user) for p in prompts)
@@ -174,9 +185,18 @@ class Context:
         """Get model responses (cached within this context)."""
         key = self._cache_key(prompts)
         if key not in self._responses_cache:
-            self._responses_cache[key] = self._model.get_responses_batched(
+            responses = self._model.get_responses_batched(
                 prompts, skip_special_tokens=True
             )
+            self._responses_cache[key] = responses
+            if self._response_log is not None:
+                self._response_log.write(
+                    phase=self._phase,
+                    trial=self._trial,
+                    model=self._settings.model,
+                    prompts=prompts,
+                    responses=responses,
+                )
         return self._responses_cache[key]
 
     def get_logits(self, prompts: list[Prompt]) -> Tensor:

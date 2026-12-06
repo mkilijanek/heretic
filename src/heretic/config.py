@@ -434,6 +434,13 @@ class Settings(BaseSettings):
         exclude=True,
     )
 
+    response_log_file: str | None = Field(
+        default=None,
+        description="Path to a JSON Lines file that every generated evaluation response is appended to (baseline, trials and model evaluation), or unset to not log responses.",
+        # A local path that has no effect on the modified model.
+        exclude=True,
+    )
+
     print_debug_information: bool = Field(
         default=False,
         description="Whether to print additional information that can help with debugging.",

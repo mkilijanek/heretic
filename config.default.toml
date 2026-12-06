@@ -74,6 +74,11 @@ chain_of_thought_blocks = [
 # Whether to print additional information that can help with debugging.
 print_debug_information = false
 
+# Path to a JSON Lines file that every generated evaluation response is appended to,
+# one object per response, with the phase ("baseline", "trial" or "evaluation"),
+# trial index, model, prompts and response. Leave unset to not log responses.
+# response_log_file = "responses.jsonl"
+
 # List of scorer plugin configs. Each entry is an object
 # { plugin = <plugin>, optimization = <optimization>, instance_name = <optional> }.
 # <optimization> is one of "minimize", "maximize", or "none" (do not optimize).
