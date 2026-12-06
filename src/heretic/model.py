@@ -3,7 +3,7 @@
 
 import re
 from collections.abc import Callable, Iterator
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from datetime import datetime, timezone
 from fnmatch import fnmatchcase
 from typing import Any, TypeAlias, TypeVar, cast
@@ -152,6 +152,34 @@ def dtype_load_error_hint(error: Exception) -> str | None:
         )
 
     return None
+
+
+@contextmanager
+def _without_peft_moe_config_conversion() -> Iterator[None]:
+    """
+    Disables PEFT's conversion of LoRA configs from Transformers v4 to v5 MoE layouts.
+
+    For MoE models whose experts Transformers v5 fuses (e.g. Qwen3-MoE, Qwen3-Next,
+    DeepSeek-V3, GLM-4-MoE, Mixtral), PEFT assumes that a target ending in
+    ".down_proj" (or ".w2") names a v4 per-expert projection, removes it from
+    target_modules and targets the fused expert parameters instead. Heretic passes
+    the full names of the exact v5 modules it selected, which include dense and
+    shared-expert down projections, so that conversion would silently drop them.
+    """
+    import peft.utils.transformers_weight_conversion as conversion
+
+    def skip_conversion(
+        peft_config: Any, model: Module, conversions: list[Any] | None
+    ) -> None:
+        pass
+
+    name = "convert_peft_config_for_transformers"
+    original = getattr(conversion, name)
+    setattr(conversion, name, skip_conversion)
+    try:
+        yield
+    finally:
+        setattr(conversion, name, original)
 
 
 def check_model_resident(model: PreTrainedModel | PeftModel) -> None:
@@ -540,7 +568,22 @@ class Model:
 
         # self.peft_config is a LoraConfig object rather than a dictionary,
         # so the result is a PeftModel rather than a PeftMixedModel.
-        self.model = cast(PeftModel, get_peft_model(self.model, self.peft_config))
+        with _without_peft_moe_config_conversion():
+            self.model = cast(PeftModel, get_peft_model(self.model, self.peft_config))
+
+        # Modifiers rely on every selected module carrying an adapter.
+        unwrapped = [
+            module_id_to_full_name.get(id(module), type(module).__name__)
+            for layer_index in range(len(self.get_layers()))
+            for modules in self.get_layer_modules(layer_index).values()
+            for module in modules
+            if not isinstance(module, BaseTunerLayer)
+        ]
+        if unwrapped:
+            raise RuntimeError(
+                f"PEFT did not attach LoRA adapters to {len(unwrapped)} selected "
+                f"modules, such as {', '.join(unwrapped[:3])}"
+            )
 
         # PEFT initializes A randomly from the global RNG. B is zero, so this doesn't
         # change the model, but zeroing A too keeps saved adapters reproducible.
@@ -721,7 +764,8 @@ class Model:
 
             # Apply LoRA adapters to the CPU model
             print("* Applying LoRA adapters...")
-            peft_model = get_peft_model(base_model, self.peft_config)
+            with _without_peft_moe_config_conversion():
+                peft_model = get_peft_model(base_model, self.peft_config)
 
             # Copy the trained adapter weights
             for name, param in peft_model.named_parameters():
