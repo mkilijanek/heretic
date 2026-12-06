@@ -1143,7 +1143,9 @@ class Model:
         # Each element maps from the component name to a (possibly sparse) mapping
         # from the module index to an (input, output) tuple containing the I/O
         # tensors of shape (prompt, component).
-        module_io: ModuleIO = []
+        # Preallocated so a layer whose modules are all skipped (e.g. MoE routing)
+        # cannot shift the indices of later layers.
+        module_io: ModuleIO = [{} for _ in range(len(self.get_layers()))]
 
         inputs = self._tokenize_prompts(prompts)
         input_ids = cast(Tensor, inputs["input_ids"])
@@ -1159,19 +1161,20 @@ class Model:
                 inputs: tuple[Tensor, ...],
                 outputs: Tensor,
             ) -> None:
-                if len(module_io) == layer_index:
-                    # First invocation of the hook for this layer.
-                    module_io.append({})
-
-                # Layers are invoked in order during inference,
-                # so this should always hold.
-                assert len(module_io) == layer_index + 1
-
                 if component not in module_io[layer_index]:
                     module_io[layer_index][component] = {}
 
-                # Each module should be invoked at most once per inference step.
-                assert module_index not in module_io[layer_index][component]
+                # A module that runs more than once per forward pass (looped or
+                # recurrent-depth models reuse decoder layers) has no single
+                # input/output pair that its weight change can be fitted to.
+                if module_index in module_io[layer_index][component]:
+                    raise ValueError(
+                        f"Module {module_index} of component {component!r} in layer "
+                        f"{layer_index} ran more than once in a single forward pass. "
+                        "Models that reuse decoder layers (looped or recurrent-depth "
+                        "architectures) are not supported by modifiers that capture "
+                        "module inputs and outputs."
+                    )
 
                 # inputs[0] and outputs have shape (prompt, position, component),
                 # or (prompt * position, component) for MoE projections that flatten
