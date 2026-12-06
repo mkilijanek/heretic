@@ -244,6 +244,11 @@ class Settings(BaseSettings):
         description="Hugging Face commit hash of the model.",
     )
 
+    model_source: Literal["huggingface", "modelscope"] = Field(
+        default="huggingface",
+        description='Where to download models from: "huggingface" (Hugging Face Hub) or "modelscope" (ModelScope, requires the modelscope package). With "modelscope", model and evaluate_model are ModelScope model IDs, model_commit is a ModelScope revision, and the downloaded snapshot is processed as a local model. Datasets are still loaded from Hugging Face.',
+    )
+
     evaluate_model: str | None = Field(
         default=None,
         description=(

@@ -100,6 +100,7 @@ from .system import empty_cache, get_accelerator_info
 from .utils import (
     ask_if_unset,
     create_model_card,
+    download_from_modelscope,
     format_dataset_specification,
     format_duration,
     format_exception,
@@ -113,9 +114,14 @@ from .utils import (
 )
 
 
-def default_upload_name(settings: Settings) -> str:
-    """Default repository name (without owner) for uploading the result."""
-    name = Path(settings.model).name
+def default_upload_name(settings: Settings, model_id: str | None = None) -> str:
+    """
+    Default repository name (without owner) for uploading the result.
+
+    model_id overrides settings.model, e.g. with the ModelScope ID of a model
+    whose local snapshot directory has a mangled name.
+    """
+    name = Path(model_id or settings.model).name
     if settings.gguf_file is not None:
         # "Model-GGUF" is the name of the quantization repository,
         # but the upload is a safetensors checkpoint.
@@ -445,6 +451,22 @@ def run():
             os.unlink(study_checkpoint_file)
             backend = JournalFileBackend(study_checkpoint_file, lock_obj=lock_obj)
             storage = JournalStorage(backend)
+
+    # The model ID as given, before it is resolved to a local snapshot.
+    source_model_id = settings.model
+
+    if settings.model_source == "modelscope":
+        print()
+        print(f"Downloading model [bold]{settings.model}[/] from ModelScope...")
+        settings.model = download_from_modelscope(settings.model, settings.model_commit)
+        # The revision has been applied; the snapshot is a local directory now.
+        settings.model_commit = None
+        print(f"* Using local snapshot [bold]{settings.model}[/]")
+        if settings.evaluate_model is not None:
+            print(
+                f"Downloading model [bold]{settings.evaluate_model}[/] from ModelScope..."
+            )
+            settings.evaluate_model = download_from_modelscope(settings.evaluate_model)
 
     hub_session = HubSession()
     model = Model(settings)
@@ -1143,7 +1165,7 @@ def run():
                                 settings.upload_repo_id,
                                 questionary.text(
                                     "Name of repository:",
-                                    default=f"{user['name']}/{default_upload_name(settings)}",
+                                    default=f"{user['name']}/{default_upload_name(settings, source_model_id)}",
                                 ),
                             )
                             if not repo_id:

@@ -134,6 +134,30 @@ def ask_if_unset(value: T, question: Question, unsafe: bool = False) -> T:
         return value
 
 
+def download_from_modelscope(model: str, revision: str | None = None) -> str:
+    """
+    Downloads a model from ModelScope and returns the path of the local snapshot.
+
+    Existing local paths are returned unchanged, matching how Transformers
+    resolves model arguments.
+    """
+    if Path(model).exists():
+        return model
+
+    try:
+        from modelscope import snapshot_download  # ty: ignore[unresolved-import]
+    except ImportError as error:
+        raise ImportError(
+            'model_source = "modelscope" requires the modelscope package. '
+            "Install it with: pip install modelscope"
+        ) from error
+
+    kwargs: dict[str, Any] = {}
+    if revision is not None:
+        kwargs["revision"] = revision
+    return str(snapshot_download(model, **kwargs))
+
+
 def is_hf_path(path: str) -> bool:
     """Checks whether a path likely refers to a Hugging Face repository."""
 
