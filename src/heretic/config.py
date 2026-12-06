@@ -31,6 +31,9 @@ def default_layer_module_targets() -> dict[str, list[str]]:
             "self_attn.o_b_proj",
             "conv.out_proj",
             "self_attn.out_proj",
+            # NemotronH: each block holds a single mixer (Mamba2, attention, MLP or MoE).
+            # Mamba2 mixers are skipped (see Model.get_layer_modules).
+            "mixer.o_proj",
         ],
         "mlp.down_proj": [
             "mlp.down_proj",
@@ -42,6 +45,9 @@ def default_layer_module_targets() -> dict[str, list[str]]:
             "feed_forward.experts.*.w2",
             "shared_mlp.output_linear",
             "moe.experts.*.output_linear",
+            "mixer.down_proj",
+            "mixer.experts.*.down_proj",
+            "mixer.shared_experts.down_proj",
         ],
     }
 

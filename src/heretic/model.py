@@ -95,6 +95,35 @@ def classify_dtype_load_error(error: Exception) -> str:
     return "retryable"
 
 
+def is_state_space_mixer(module: Module) -> bool:
+    """Whether the module is a Mamba-style state-space mixer."""
+    return "mamba" in type(module).__name__.lower()
+
+
+def has_only_state_space_projections(layer: Module) -> bool:
+    """
+    Whether every linear projection of the layer belongs to a Mamba-style mixer.
+
+    Such layers (e.g. the Mamba2 blocks of NemotronH) have nothing that a LoRA
+    adapter can modify: fused Mamba kernels read out_proj.weight directly,
+    bypassing any adapter, which is why PEFT refuses to target them.
+    """
+    mixer_prefixes = [
+        f"{name}."
+        for name, module in layer.named_modules()
+        if is_state_space_mixer(module)
+    ]
+    linear_names = [
+        name
+        for name, module in layer.named_modules()
+        if isinstance(module, torch.nn.Linear)
+    ]
+    return bool(mixer_prefixes) and all(
+        any(name.startswith(prefix) for prefix in mixer_prefixes)
+        for name in linear_names
+    )
+
+
 def check_model_resident(model: PreTrainedModel | PeftModel) -> None:
     """
     Ensure that all of the model's weights are resident in memory.
@@ -384,9 +413,27 @@ class Model:
                     all_components[component] = 0
                 all_components[component] += len(modules)
 
+        # Individual layers may be skipped (see get_layer_modules), but not all.
+        if self.get_layers() and not all_components:
+            raise AssertionError(
+                "No modifiable modules found in any layer. "
+                "Configure layer_module_targets in your TOML configuration file."
+            )
+
         print("* Modifiable components:")
         for component, count in all_components.items():
             print(f"  * [bold]{component}[/]: [bold]{count}[/] modules total")
+
+        skipped_layers = [
+            index
+            for index in range(len(self.get_layers()))
+            if not self.get_layer_modules(index)
+        ]
+        if skipped_layers:
+            print(
+                f"* [bold]{len(skipped_layers)}[/] state-space (Mamba) layers "
+                "have no LoRA-compatible projections and are not modified"
+            )
 
     def apply_lora(self, lora_rank: int):
         # Guard against calling this method at the wrong time.
@@ -738,6 +785,10 @@ class Model:
             modules[component].append(module)
 
         modules = {component: mods for component, mods in modules.items() if mods}
+
+        if not modules and has_only_state_space_projections(layer):
+            # Hybrid models interleave such layers with modifiable ones.
+            return {}
 
         if not modules:
             candidates = [
