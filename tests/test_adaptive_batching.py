@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 import torch
 
-from heretic.model import Model
+from heretic.model import Model, is_out_of_memory_error
 from heretic.utils import Prompt
 
 
@@ -76,6 +76,42 @@ class AdaptiveBatchingTests(unittest.TestCase):
             list(model._batched(self.prompts(), "logits", fn))
         self.assertEqual(counts[0], 4)
         self.assertEqual(model._batch_sizes, {"responses": 1, "logits": 2})
+
+    def test_real_cpu_allocation_failure_reduces_the_batch(self):
+        # The CPU allocator raises a plain RuntimeError ("can't allocate memory")
+        # rather than torch.OutOfMemoryError when an allocation fails.
+        model = self.model()
+        counts = []
+
+        def fn(batch):
+            counts.append(len(batch))
+            if len(batch) > 2:
+                torch.empty(10**13)
+            return batch
+
+        with patch("heretic.model.empty_cache"):
+            list(model._batched(self.prompts(), "residuals", fn))
+        self.assertEqual(counts[:2], [4, 2])
+        self.assertEqual(model._batch_sizes, {"residuals": 2})
+
+    def test_out_of_memory_messages_of_other_backends(self):
+        for message in [
+            "CUDA out of memory. Tried to allocate 2.00 GiB",
+            "MPS backend out of memory (MPS allocated: 9.00 GB)",
+            "XPU out of memory.",
+            (
+                "[enforce fail at alloc_cpu.cpp:127] DefaultCPUAllocator: can't "
+                "allocate memory: you tried to allocate 40000000000000 bytes"
+            ),
+            "Error code 12 (Cannot allocate memory)",
+            "CUDA error: CUBLAS_STATUS_ALLOC_FAILED when calling cublasCreate(handle)",
+        ]:
+            with self.subTest(message=message):
+                self.assertTrue(is_out_of_memory_error(RuntimeError(message)))
+
+        for message in ["invalid tensor shape", "CUDA error: device-side assert"]:
+            with self.subTest(message=message):
+                self.assertFalse(is_out_of_memory_error(RuntimeError(message)))
 
     def test_other_errors_and_single_prompt_oom_propagate(self):
         for error in [
