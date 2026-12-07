@@ -90,7 +90,12 @@ from .evaluator import Evaluator
 from .hub_session import HubSession
 from .model import Model, chat_template_thinking_switch, get_model_class
 from .modifier import load_and_init_modifiers
-from .plugin import Context, is_builtin_plugin
+from .plugin import (
+    PLUGIN_TABLE_NAMESPACES,
+    Context,
+    is_builtin_plugin,
+    warn_unknown_setting_keys,
+)
 from .reproduce import (
     check_environment,
     collect_reproducibles,
@@ -285,6 +290,17 @@ def run():
             "Run [bold]heretic --help[/] or see [bold]config.default.toml[/] for details about configuration parameters."
         )
         return
+
+    # Extra keys are allowed so that plugin tables can live in the same file,
+    # but anything else outside of them would be silently ignored.
+    warn_unknown_setting_keys(
+        "the configuration",
+        sorted(
+            key
+            for key in (settings.model_extra or {})
+            if key not in PLUGIN_TABLE_NAMESPACES
+        ),
+    )
 
     if settings.collect_reproducibles is not None:
         collect_reproducibles(settings.collect_reproducibles)

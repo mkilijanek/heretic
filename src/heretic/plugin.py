@@ -26,7 +26,7 @@ from .config import DatasetSpecification, SingleDatasetSpecification
 from .config import Settings as HereticSettings
 from .model import Model
 from .response_log import ResponseLog
-from .utils import Prompt, deep_merge_dicts, load_prompts
+from .utils import Prompt, deep_merge_dicts, load_prompts, print
 
 T = TypeVar("T")
 
@@ -51,6 +51,85 @@ def get_plugin_namespace(
             f"Plugin namespace [{namespace}] must be a table/object, got {type(cur).__name__}"
         )
     return cur
+
+
+# Top-level configuration tables that hold plugin settings.
+PLUGIN_TABLE_NAMESPACES = ("scorer", "modifier")
+
+
+def _unknown_keys_in_value(annotation: Any, value: Any, path: str) -> list[str]:
+    origin = get_origin(annotation)
+
+    if origin is Annotated:
+        return _unknown_keys_in_value(get_args(annotation)[0], value, path)
+
+    if origin in (Union, types.UnionType):
+        # Each arm only matches values of its own shape (e.g. a table or a list
+        # of tables), so the results of the arms don't overlap.
+        return [
+            key
+            for arm in get_args(annotation)
+            for key in _unknown_keys_in_value(arm, value, path)
+        ]
+
+    if origin is list and isinstance(value, list) and get_args(annotation):
+        return [
+            key
+            for index, item in enumerate(value)
+            for key in _unknown_keys_in_value(
+                get_args(annotation)[0], item, f"{path}[{index}]"
+            )
+        ]
+
+    if origin is dict and isinstance(value, dict) and len(get_args(annotation)) == 2:
+        return [
+            key
+            for name, item in value.items()
+            for key in _unknown_keys_in_value(
+                get_args(annotation)[1], item, f"{path}.{name}"
+            )
+        ]
+
+    if (
+        inspect.isclass(annotation)
+        and issubclass(annotation, BaseModel)
+        and isinstance(value, dict)
+    ):
+        return unknown_setting_keys(annotation, value, f"{path}.")
+
+    return []
+
+
+def unknown_setting_keys(
+    model: type[BaseModel],
+    raw: dict[str, Any],
+    prefix: str = "",
+) -> list[str]:
+    """
+    The keys of the raw settings table (including nested tables, such as
+    dataset specifications) that the settings model doesn't define and would
+    therefore silently ignore, as dotted paths.
+    """
+    unknown = []
+    for key, value in raw.items():
+        field = model.model_fields.get(key)
+        if field is None:
+            unknown.append(f"{prefix}{key}")
+        else:
+            unknown.extend(
+                _unknown_keys_in_value(field.annotation, value, f"{prefix}{key}")
+            )
+    return unknown
+
+
+def warn_unknown_setting_keys(location: str, keys: list[str]) -> None:
+    """Warns about settings that would otherwise be silently ignored."""
+    if keys:
+        print(
+            f"[yellow]Ignoring unknown settings in {location}: "
+            f"{', '.join(keys)}. Check for typos and for keys placed below "
+            "the wrong table header.[/]"
+        )
 
 
 def is_builtin_plugin(name: str) -> bool:
@@ -355,6 +434,10 @@ class Plugin:
 
         for namespace in namespaces:
             raw_table = get_plugin_namespace(model_extra, namespace)
+            warn_unknown_setting_keys(
+                f"[bold]\\[{namespace}][/]",
+                unknown_setting_keys(settings_model, raw_table),
+            )
             filtered = {k: v for k, v in raw_table.items() if k in allowed_keys}
             merged_settings = deep_merge_dicts(merged_settings, filtered)
 
