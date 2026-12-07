@@ -474,6 +474,14 @@ def run():
 
     hub_session = HubSession()
     model = Model(settings)
+
+    if settings.merged_trial_evaluation and settings.export_dtype != "loaded":
+        print(
+            "[yellow]Trials are scored with merged weights in the loaded dtype, "
+            f'but merged exports use export_dtype = "{settings.export_dtype}". '
+            "If that is a different dtype, the exported model's scores can still "
+            "differ from the trial scores.[/]"
+        )
     print()
     print_memory_usage()
 
@@ -719,8 +727,13 @@ def run():
         modifier.reset_model(ctx)
         print(f"* Modifying model using {modifier_name}...")
         modifier.modify_model(ctx, parameters)
-        print("* Evaluating...")
-        scores = evaluator.get_scores(trial=trial_index)
+        if settings.merged_trial_evaluation:
+            print("* Evaluating with merged weights...")
+            with model.merged_adapters():
+                scores = evaluator.get_scores(trial=trial_index)
+        else:
+            print("* Evaluating...")
+            scores = evaluator.get_scores(trial=trial_index)
         objective_values = evaluator.get_objective_values(scores)
         for name, score in scores:
             print(f"  * [bold]{name}:[/] [green]{score.rich_display}[/]")

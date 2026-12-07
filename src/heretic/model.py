@@ -353,6 +353,19 @@ class Model:
         self.settings = settings
         self._batch_sizes: dict[str, int] = {}
         self.needs_reload = False
+        # CPU copies of the original base weights, by module name, so that
+        # merged_adapters() can restore them exactly.
+        self._merge_snapshot: dict[str, Tensor] = {}
+
+        if (
+            settings.merged_trial_evaluation
+            and settings.quantization != QuantizationMethod.NONE
+        ):
+            raise ValueError(
+                "merged_trial_evaluation cannot be combined with bitsandbytes "
+                "quantization: merging into quantized weights requantizes them, "
+                "which is not what a merged export contains"
+            )
 
         self.revision_kwargs = {}
         if settings.model_commit is not None:
@@ -775,6 +788,55 @@ class Model:
 
         return getattr(torch, export_dtype)
 
+    @contextmanager
+    def merged_adapters(self) -> Iterator[None]:
+        """
+        Temporarily merges the LoRA adapters into the base weights.
+
+        Inside the context, the model computes with the same weights as an export
+        produced by merge_and_unload() (which uses the same merge() of each layer),
+        rather than applying each adapter separately to the input, which rounds
+        intermediate results differently. On exit, the original base weights are
+        restored bit for bit from a CPU snapshot, which is taken the first time a
+        module is merged; unmerging by subtraction would not be exact.
+        """
+        assert isinstance(self.model, PeftModel)
+
+        merged: list[tuple[str, BaseTunerLayer]] = []
+
+        try:
+            for name, module in self.model.named_modules():
+                if not isinstance(module, BaseTunerLayer):
+                    continue
+
+                # Adapters whose B is zero don't change the weight; skipping them
+                # saves time and snapshot memory for modules outside the trial's
+                # layer range.
+                lora_B = cast(Any, module).lora_B
+                if not any(
+                    lora_B[adapter].weight.any()
+                    for adapter in module.active_adapters
+                    if adapter in lora_B
+                ):
+                    continue
+
+                weight = cast(Tensor, module.get_base_layer().weight)
+                if name not in self._merge_snapshot:
+                    self._merge_snapshot[name] = weight.detach().to("cpu", copy=True)
+
+                # Recorded before merging, so that a failure midway is restored too.
+                merged.append((name, module))
+                module.merge()
+
+            yield
+        finally:
+            with torch.no_grad():
+                for name, module in merged:
+                    cast(Tensor, module.get_base_layer().weight).copy_(
+                        self._merge_snapshot[name]
+                    )
+                    module.merged_adapters.clear()
+
     def get_merged_model(self) -> PreTrainedModel:
         # Guard against calling this method at the wrong time.
         assert isinstance(self.model, PeftModel)
@@ -873,6 +935,8 @@ class Model:
             return True
 
         self._use_residual_hooks = False
+        # The snapshot belongs to the weights that are about to be replaced.
+        self._merge_snapshot = {}
 
         # Purge existing model object from memory to make space.
         self.model = None

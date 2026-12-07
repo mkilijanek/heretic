@@ -587,6 +587,20 @@ class Settings(BaseSettings):
         )
     )
 
+    merged_trial_evaluation: bool = Field(
+        default=False,
+        description=(
+            "Whether to score each trial with the LoRA adapters merged into the weights, "
+            "exactly as in a merged export, instead of applying them separately. "
+            "The separate (live) adapter rounds intermediate results differently than the "
+            "merged weights, so in low-precision dtypes, trial scores can differ from those "
+            "of the exported model, and the optimizer is steered by scores that the export "
+            "doesn't reproduce. Merging costs some time per trial and keeps a copy of the "
+            "modified weights in CPU memory. The scores match a merged export in the loaded "
+            'dtype (export_dtype = "loaded"). Not supported with bitsandbytes quantization.'
+        ),
+    )
+
     export_strategy: ExportStrategy | None = Field(
         default=None,
         description='How to export the model: "merge", "adapter", or unset to prompt the user.',
