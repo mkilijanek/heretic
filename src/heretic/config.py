@@ -568,6 +568,13 @@ class Settings(BaseSettings):
         description="Maximum size for individual safetensors files generated when exporting a model.",
     )
 
+    export_dtype: Literal["loaded", "checkpoint", "float16", "bfloat16", "float32"] = (
+        Field(
+            default="loaded",
+            description='Data type of merged model exports: "loaded" (the dtype the model was loaded with), "checkpoint" (the dtype declared by the original checkpoint), or an explicit "float16", "bfloat16" or "float32". LoRA adapter exports are not affected.',
+        )
+    )
+
     export_strategy: ExportStrategy | None = Field(
         default=None,
         description='How to export the model: "merge", "adapter", or unset to prompt the user.',

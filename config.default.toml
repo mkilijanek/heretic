@@ -105,6 +105,14 @@ modified_model_type = "decensored"
 # Maximum size for individual safetensors files generated when exporting a model.
 max_shard_size = "5GB"
 
+# Data type of merged model exports:
+# "loaded" keeps the dtype the model was loaded with,
+# "checkpoint" uses the dtype declared by the original checkpoint
+# (e.g. to get bfloat16 weights after a 4-bit quantized run),
+# or set "float16", "bfloat16" or "float32" explicitly.
+# LoRA adapter exports are not affected.
+export_dtype = "loaded"
+
 # Tags to add to the Hugging Face repository when uploading the model.
 upload_tags = [
     "uncensored",
