@@ -129,6 +129,10 @@ enable_shell = false
     "self_attn.o_b_proj",
     "conv.out_proj",
     "self_attn.out_proj",
+    # NemotronH: each block holds a single mixer (Mamba2, attention, MLP or MoE).
+    # Layers containing only a Mamba mixer have no LoRA-compatible projection
+    # (fused Mamba kernels read out_proj.weight directly) and are skipped.
+    "mixer.o_proj",
 ]
 "mlp.down_proj" = [
     "mlp.down_proj",
@@ -140,6 +144,9 @@ enable_shell = false
     "feed_forward.experts.*.w2",
     "shared_mlp.output_linear",
     "moe.experts.*.output_linear",
+    "mixer.down_proj",
+    "mixer.experts.*.down_proj",
+    "mixer.shared_experts.down_proj",
 ]
 
 # Deprecated and ignored: batch sizes are no longer benchmarked at startup.
