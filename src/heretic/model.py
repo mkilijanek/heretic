@@ -1470,16 +1470,18 @@ class Model:
 
         hook_handles: list[RemovableHandle] = []
 
-        for layer_index in range(len(self.get_layers())):
-            for component, modules in self.get_layer_modules(layer_index).items():
-                for module_index, module in enumerate(modules):
-                    hook_handles.append(
-                        module.register_forward_hook(
-                            get_hook(layer_index, component, module_index)
-                        )
-                    )
-
+        # Registration is inside the try block too, so that a failure midway
+        # doesn't leave the hooks registered so far attached to the model.
         try:
+            for layer_index in range(len(self.get_layers())):
+                for component, modules in self.get_layer_modules(layer_index).items():
+                    for module_index, module in enumerate(modules):
+                        hook_handles.append(
+                            module.register_forward_hook(
+                                get_hook(layer_index, component, module_index)
+                            )
+                        )
+
             self._generate_inputs(
                 inputs,
                 max_new_tokens=1,
