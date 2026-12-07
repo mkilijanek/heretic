@@ -1347,7 +1347,12 @@ class Model:
                 use_cache=False,
             )
             generated_states = getattr(outputs, "hidden_states", None)
-            if generated_states:
+            # Looped (recurrent-depth) models emit one hidden state per layer
+            # invocation, so their count doesn't match the layers; the hooks
+            # assign each state to the layer it belongs to.
+            if generated_states and (
+                len(generated_states[0]) == len(self.get_layers()) + 1
+            ):
                 hidden_states = generated_states[0]
             else:
                 self._use_residual_hooks = True
@@ -1424,18 +1429,19 @@ class Model:
         if decoder is None:
             raise ValueError("Cannot locate the decoder owning the residual layers")
         captured: dict[int, Tensor] = {}
+        # Looped (recurrent-depth) models run some layers several times per
+        # forward pass, so a layer can have several inputs.
+        layer_inputs: dict[int, list[Tensor]] = {}
         handles: list[RemovableHandle] = []
 
         def capture_input(index: int):
             def hook(
                 module: Module, args: tuple[Any, ...], kwargs: dict[str, Any]
             ) -> None:
-                if index in captured:
-                    raise ValueError(
-                        "Residual hooks do not support repeated decoder layer invocations"
-                    )
                 value = args[0] if args else kwargs["hidden_states"]
-                captured[index] = value[:, -1:, ...].detach().clone().cpu()
+                layer_inputs.setdefault(index, []).append(
+                    value[:, -1:, ...].detach().clone().cpu()
+                )
 
             return hook
 
@@ -1466,6 +1472,11 @@ class Model:
         finally:
             for handle in handles:
                 handle.remove()
+        # The residual of a layer that runs several times is the mean over its
+        # passes, which weights every pass equally in the per-layer means that
+        # modifiers compute from residuals.
+        for index, inputs in layer_inputs.items():
+            captured[index] = torch.stack(inputs).mean(dim=0)
         if len(captured) != len(layers) + 1:
             raise ValueError(
                 "The decoder did not expose a complete normalized residual stream"
@@ -1554,18 +1565,6 @@ class Model:
                 if component not in module_io[layer_index]:
                     module_io[layer_index][component] = {}
 
-                # A module that runs more than once per forward pass (looped or
-                # recurrent-depth models reuse decoder layers) has no single
-                # input/output pair that its weight change can be fitted to.
-                if module_index in module_io[layer_index][component]:
-                    raise ValueError(
-                        f"Module {module_index} of component {component!r} in layer "
-                        f"{layer_index} ran more than once in a single forward pass. "
-                        "Models that reuse decoder layers (looped or recurrent-depth "
-                        "architectures) are not supported by modifiers that capture "
-                        "module inputs and outputs."
-                    )
-
                 # inputs[0] and outputs have shape (prompt, position, component),
                 # or (prompt * position, component) for MoE projections that flatten
                 # the token grid. Extract the input/output at the end of each prompt
@@ -1587,6 +1586,14 @@ class Model:
                     .clone()
                     .cpu()
                 )
+
+                # Looped (recurrent-depth) models run some decoder layers several
+                # times per forward pass. The weight change applies to every pass,
+                # so the I/O of every pass is kept, stacked as additional samples.
+                previous = module_io[layer_index][component].get(module_index)
+                if previous is not None:
+                    input = torch.cat([previous[0], input])
+                    output = torch.cat([previous[1], output])
 
                 # The modules associated with a component (e.g. expert MLPs)
                 # are not necessarily invoked in order, nor are all of them

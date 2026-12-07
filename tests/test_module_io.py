@@ -149,27 +149,44 @@ class ModuleIOTests(unittest.TestCase):
                 model.get_module_io(self._prompts())
         self.assertFalse(projection._forward_hooks)
 
-    def test_rejects_module_reused_within_one_forward_pass(self) -> None:
+    def test_stacks_every_pass_of_a_module_reused_within_one_forward_pass(
+        self,
+    ) -> None:
         # Looped (recurrent-depth) models run the same decoder layer several
-        # times per forward pass; there is no single I/O pair to capture.
+        # times per forward pass. The weight change applies to every pass, so
+        # the I/O of every pass is captured, stacked as additional samples.
         model, _, _ = self._build_model(flatten=False)
         tiny = cast(_TinyModel, model.model)
         layer = cast(nn.ModuleList, tiny.model.layers)[0]
+        mlp = cast(nn.Module, layer.mlp)
+        passes: list[tuple[Tensor, Tensor]] = []
 
         def looped_generate(input_ids: Tensor, **kwargs: Any) -> Tensor:
             hidden_states = tiny.embeddings[input_ids]
             for _ in range(2):
+                output = mlp(hidden_states)
+                passes.append((hidden_states[:, -1, :], output[:, -1, :]))
                 # Pad the 3-wide projection back to the 4-wide residual width.
-                hidden_states = nn.functional.pad(
-                    cast(nn.Module, layer.mlp)(hidden_states), (0, 1)
-                )
+                hidden_states = nn.functional.pad(output, (0, 1))
             return input_ids
 
         projection = model.get_layer_modules(0)["mlp.down_proj"][0]
         with patch.object(tiny, "generate", side_effect=looped_generate):
-            with self.assertRaisesRegex(ValueError, "ran more than once"):
-                model.get_module_io(self._prompts())
+            with torch.no_grad():
+                module_io = model.get_module_io(self._prompts())
         self.assertFalse(projection._forward_hooks)
+
+        captured_input, captured_output = module_io[0]["mlp.down_proj"][0]
+        prompt_count = len(self._prompts())
+        self.assertEqual(captured_input.shape[0], 2 * prompt_count)
+        self.assertTrue(
+            torch.equal(captured_input, torch.cat([passes[0][0], passes[1][0]]))
+        )
+        self.assertTrue(
+            torch.equal(captured_output, torch.cat([passes[0][1], passes[1][1]]))
+        )
+        # The passes differ, so both are informative samples.
+        self.assertFalse(torch.equal(passes[0][0], passes[1][0]))
 
     def test_layers_without_invoked_modules_keep_later_indices(self) -> None:
         model, embeddings, weight = self._build_model(flatten=False)
