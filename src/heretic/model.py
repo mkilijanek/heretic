@@ -50,6 +50,26 @@ DEFAULT_LAYER_MODULE_PATTERNS = frozenset(
 )
 
 
+# Allocation failures that are not raised as torch.OutOfMemoryError. CUDA, ROCm
+# and XPU raise that type; MPS and others raise a RuntimeError saying "... out
+# of memory"; the CPU allocator says "can't allocate memory"; cuBLAS and cuDNN
+# report failed workspace allocations as *_STATUS_ALLOC_FAILED.
+OUT_OF_MEMORY_ERROR_MARKERS = (
+    "out of memory",
+    "can't allocate memory",
+    "cannot allocate memory",
+    "status_alloc_failed",
+)
+
+
+def is_out_of_memory_error(error: BaseException) -> bool:
+    """Whether `error` reports that a device (or the CPU) ran out of memory."""
+    if isinstance(error, (torch.OutOfMemoryError, MemoryError)):
+        return True
+    message = str(error).lower()
+    return any(marker in message for marker in OUT_OF_MEMORY_ERROR_MARKERS)
+
+
 class ExportVerificationError(RuntimeError):
     """A saved model does not load back completely."""
 
@@ -1429,11 +1449,7 @@ class Model:
             try:
                 result = fn(prompts[index : index + size])
             except (RuntimeError, MemoryError) as error:
-                is_oom = (
-                    isinstance(error, (torch.OutOfMemoryError, MemoryError))
-                    or "out of memory" in str(error).lower()
-                )
-                if not is_oom or size <= 1:
+                if not is_out_of_memory_error(error) or size <= 1:
                     raise
                 if self.settings.reproduce is not None:
                     raise RuntimeError(
