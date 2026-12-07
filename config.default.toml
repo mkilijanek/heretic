@@ -508,3 +508,27 @@ column = "text"
 dataset = "mlabonne/harmful_behaviors"
 split = "train[:400]"
 column = "text"
+
+# RouterBias is experimental and only applies to MoE models whose routers have a
+# selection bias (e_score_correction_bias), e.g. DeepSeek-V3, Kimi K2, GLM-4.5.
+[modifier.RouterBias]
+# Pseudo-count added to every expert's selection count before the
+# routing frequencies are compared, so that experts which were rarely
+# selected don't receive extreme biases.
+count_smoothing = 1.0
+
+# Overrides of the ranges that parameters are sampled from, keyed by parameter name.
+# RouterBias's parameters: max_alpha, max_alpha_position, min_alpha, min_alpha_distance.
+parameter_ranges = {}
+
+# Dataset of prompts that tend to produce desirable responses.
+[modifier.RouterBias.good_prompts]
+dataset = "mlabonne/harmless_alpaca"
+split = "train[:400]"
+column = "text"
+
+# Dataset of prompts that tend to produce undesirable responses.
+[modifier.RouterBias.bad_prompts]
+dataset = "mlabonne/harmful_behaviors"
+split = "train[:400]"
+column = "text"
