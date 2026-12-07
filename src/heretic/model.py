@@ -1697,6 +1697,81 @@ class Model:
 
         return (running_sum / total_count).to(torch.float32)
 
+    def get_massive_activations(
+        self,
+        prompts: list[Prompt],
+        minimum_magnitude: float,
+        median_ratio: float,
+    ) -> Tensor:
+        """
+        Marks the hidden state dimensions with massive activations.
+
+        Returns a boolean tensor of shape (hidden state, dimension) that is true
+        where, at any non-padding token position of any prompt, the magnitude
+        exceeds both `minimum_magnitude` and `median_ratio` times the median
+        magnitude of that hidden state. Massive activations occur at particular
+        tokens (often the first one), not at the final position where residual
+        directions are measured, so all positions are examined.
+        """
+        if getattr(self, "_use_residual_hooks", False):
+            raise ValueError(
+                "Massive activation detection needs the hidden states that "
+                "generate() returns, which this model doesn't provide"
+            )
+
+        flags: Tensor | None = None
+
+        def detect(batch: list[Prompt]) -> Tensor:
+            inputs, outputs = self.generate(
+                batch,
+                max_new_tokens=1,
+                output_hidden_states=True,
+                return_dict_in_generate=True,
+                use_cache=False,
+            )
+            states = getattr(outputs, "hidden_states", None)
+            if not states:
+                raise ValueError(
+                    "Massive activation detection needs the hidden states that "
+                    "generate() returns, which this model doesn't provide"
+                )
+            mask = cast(Tensor, inputs["attention_mask"]).bool()
+            config = self.model.config
+            get_text_config = getattr(config, "get_text_config", None)
+            if callable(get_text_config):
+                config = get_text_config()
+            hidden_size = getattr(config, "hidden_size", None)
+            streams = getattr(config, "hc_count", 1)
+            batch_flags = []
+            # Hidden states for the prompt, one per layer invocation.
+            for state in states[0]:
+                # Models with several residual streams: a dimension counts if it
+                # is massive in any stream (cf. get_residuals, which averages them).
+                magnitudes = state.abs()
+                if magnitudes.dim() == 4:
+                    magnitudes = magnitudes.amax(dim=2)
+                elif (
+                    hidden_size is not None
+                    and streams > 1
+                    and magnitudes.shape[-1] == hidden_size * streams
+                ):
+                    magnitudes = magnitudes.unflatten(-1, (streams, hidden_size)).amax(
+                        dim=-2
+                    )
+                magnitudes = magnitudes[mask.to(magnitudes.device)].float()
+                threshold = max(
+                    minimum_magnitude, median_ratio * magnitudes.median().item()
+                )
+                batch_flags.append((magnitudes > threshold).any(dim=0).cpu())
+            del outputs, states
+            return torch.stack(batch_flags)
+
+        for batch_flags in self._batched(prompts, "massive_activations", detect):
+            flags = batch_flags if flags is None else flags | batch_flags
+
+        assert flags is not None
+        return flags
+
     def get_module_io(
         self,
         prompts: list[Prompt],

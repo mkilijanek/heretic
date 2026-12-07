@@ -121,6 +121,18 @@ class Settings(ParameterRangeSettings):
         ),
     )
 
+    exclude_massive_activations: bool = Field(
+        default=False,
+        description=(
+            "Whether to leave hidden state dimensions with massive activations "
+            "out of the ablation directions. Massive activations are a few "
+            "dimensions with values thousands of times the median at particular "
+            "tokens (often the first one), which the model relies on; ablating along "
+            "them can disturb those tokens badly. Detection examines every token "
+            "position of the good and bad prompts, which costs one more pass over them."
+        ),
+    )
+
     winsorization_quantile: float = Field(
         default=1.0,
         description=(
@@ -131,6 +143,15 @@ class Settings(ParameterRangeSettings):
             "of the components, then clamps the magnitudes of all components to that quantile."
         ),
     )
+
+
+# Massive activations (https://arxiv.org/abs/2402.17762) are thousands of times
+# larger than the median and persist over many layers, so these thresholds are
+# far from ordinary outliers. Observed: 1700-26000 at 7000-11000 times the
+# median, over 17-25 layers, in Qwen2.5-0.5B, Qwen3-0.6B and SmolLM2-135M.
+MASSIVE_ACTIVATION_MINIMUM = 100.0
+MASSIVE_ACTIVATION_MEDIAN_RATIO = 1000.0
+MASSIVE_ACTIVATION_MINIMUM_LAYERS = 3
 
 
 class Abliteration(Modifier[Parameters]):
@@ -182,6 +203,31 @@ class Abliteration(Modifier[Parameters]):
             bad_prompts,
             winsorization_quantile=self.settings.winsorization_quantile,
         )
+
+        if self.settings.exclude_massive_activations:
+            print("* Detecting massive activations...")
+            flags = model.get_massive_activations(
+                good_prompts + bad_prompts,
+                minimum_magnitude=MASSIVE_ACTIVATION_MINIMUM,
+                median_ratio=MASSIVE_ACTIVATION_MEDIAN_RATIO,
+            )
+            massive = (
+                (flags.sum(dim=0) >= MASSIVE_ACTIVATION_MINIMUM_LAYERS)
+                .nonzero()
+                .flatten()
+            )
+            self.massive_activation_dimensions = massive.tolist()
+            if self.massive_activation_dimensions:
+                print(
+                    "* Excluding hidden state dimensions "
+                    f"[bold]{self.massive_activation_dimensions}[/] from the directions"
+                )
+                # Masked before the directions are computed, so that the
+                # normalization and orthogonalization don't depend on them either.
+                good_means[:, massive] = 0
+                bad_means[:, massive] = 0
+            else:
+                print("* No massive activations found")
 
         self.residual_directions = F.normalize(
             bad_means - good_means,

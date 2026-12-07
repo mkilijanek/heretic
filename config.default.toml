@@ -491,6 +491,14 @@ row_normalization = "full"
 # larger output files and may slow down evaluation.
 full_normalization_lora_rank = 3
 
+# Whether to leave hidden state dimensions with massive activations
+# out of the ablation directions. Massive activations are a few
+# dimensions with values thousands of times the median at particular
+# tokens (often the first one), which the model relies on; ablating along
+# them can disturb those tokens badly. Detection examines every token
+# position of the good and bad prompts, which costs one more pass over them.
+exclude_massive_activations = false
+
 # The symmetric winsorization to apply to the per-prompt, per-layer residual vectors,
 # expressed as the quantile to clamp to (between 0 and 1). Disabled by default.
 # This can tame so-called "massive activations" that occur in some models.
