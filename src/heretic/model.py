@@ -21,6 +21,7 @@ from transformers import (
     AutoTokenizer,
     BatchEncoding,
     BitsAndBytesConfig,
+    FineGrainedFP8Config,
     GgufConfig,
     PretrainedConfig,
     PreTrainedModel,
@@ -362,6 +363,10 @@ class Model:
         # gguf_file fails with an unrelated sentencepiece/tiktoken error.
         self._bind_checkpoint()
 
+        # Fail before the dtype fallback loop if the checkpoint's FP8 quantization
+        # conflicts with the configured quantization.
+        self._fp8_dequantization_config()
+
         print()
         print(f"Loading model [bold]{settings.model}[/]...")
 
@@ -482,6 +487,8 @@ class Model:
 
             if self.gguf_file is not None:
                 print("* Dequantized GGUF checkpoint to dense weights")
+            elif self._fp8_dequantization_config() is not None:
+                print("* Dequantized FP8 checkpoint to dense weights")
             elif settings.quantization == QuantizationMethod.BNB_4BIT:
                 print("* Quantized to 4-bit precision")
 
@@ -651,12 +658,53 @@ class Model:
             kwargs["quantization_config"] = GgufConfig(dequantize=True)
             return kwargs
 
+        fp8_config = self._fp8_dequantization_config()
+        if fp8_config is not None:
+            kwargs["quantization_config"] = fp8_config
+            return kwargs
+
         quantization_config = self._get_quantization_config(dtype)
         # Only include quantization_config if it's not None
         # (some models like gpt-oss have issues with explicit None).
         if quantization_config is not None:
             kwargs["quantization_config"] = quantization_config
         return kwargs
+
+    def _fp8_dequantization_config(self) -> FineGrainedFP8Config | None:
+        """
+        For a checkpoint with FP8 weights, a config that dequantizes them on load.
+
+        On accelerators, Transformers would otherwise replace the linear layers with
+        FP8 modules, whose raw weights are meaningless without their block scales,
+        so they could neither be modified nor merged and exported correctly.
+        Dequantized, they are ordinary dense Linear weights, like a GGUF load.
+        """
+        try:
+            configs = PretrainedConfig.get_config_dict(
+                self.pretrained_model_id, **self.revision_kwargs
+            )
+        except Exception:
+            return None
+
+        quantization_config = configs[0].get("quantization_config")
+        if (
+            not isinstance(quantization_config, dict)
+            or quantization_config.get("quant_method") != "fp8"
+        ):
+            return None
+
+        if self.settings.quantization != QuantizationMethod.NONE:
+            raise ValueError(
+                "The checkpoint is FP8-quantized and is dequantized on load; "
+                "it cannot be combined with bitsandbytes quantization"
+            )
+
+        # Keep the checkpoint's settings (block size, unquantized modules), which
+        # from_pretrained would otherwise overwrite with the defaults passed here.
+        return cast(
+            FineGrainedFP8Config,
+            FineGrainedFP8Config.from_dict({**quantization_config, "dequantize": True}),
+        )
 
     def _get_quantization_config(self, dtype: str) -> BitsAndBytesConfig | None:
         """
