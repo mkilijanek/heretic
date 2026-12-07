@@ -451,6 +451,16 @@ constrain_to_input_span = false
 # of the float32 machine epsilon) affect the loss less than float32 resolution.
 input_span_tolerance = 1e-3
 
+# Whether to recompute each module's inputs and outputs after the edits to
+# the modules before it, instead of using those of the unmodified model.
+# Without this, a module is fitted to inputs that the edits to earlier
+# modules have already changed. Each trial then replays the decoder layers
+# one at a time over the good and bad prompts, which takes about one more
+# forward pass per layer edited, and keeps the hidden states of one layer
+# boundary (for all positions) on the CPU. Not supported for looped models,
+# models with several residual streams, or token-routed expert modules.
+streaming = false
+
 # Whether to print the loss value for each L-BFGS optimization step.
 print_loss = false
 
