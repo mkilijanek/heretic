@@ -10,7 +10,10 @@ from typing import Any, TypeAlias, TypeVar, cast
 
 import torch
 from peft import LoraConfig, PeftModel, get_peft_model
+from peft.helpers import DoraCaching
+from peft.tuners.lora.dora import DoraLinearLayer
 from peft.tuners.tuners_utils import BaseTunerLayer
+from peft.utils.integrations import dequantize_module_weight
 from torch import FloatTensor, LongTensor, Tensor
 from torch.nn import Module, ModuleList
 from torch.utils.hooks import RemovableHandle
@@ -551,7 +554,15 @@ class Model:
                 "have no LoRA-compatible projections and are not modified"
             )
 
-    def apply_lora(self, lora_rank: int):
+    def apply_lora(self, lora_rank: int, use_dora: bool = False):
+        """
+        Wraps the selected modules with LoRA adapters of the given rank.
+
+        With `use_dora`, the adapters are DoRA adapters: each module computes
+        m * (W + BA) / ||W + BA||, with the norm taken per output row and m fixed to
+        the original row norms of W, so modifying A and B never changes the row
+        magnitudes. Modifiers that don't optimize m get exactly that operator.
+        """
         # Guard against calling this method at the wrong time.
         assert isinstance(self.model, PreTrainedModel)
 
@@ -585,6 +596,7 @@ class Model:
             # Even if we're using AutoModelForImageTextToText, this is still correct,
             # as VL models are typically just causal LMs with an added image encoder.
             task_type="CAUSAL_LM",
+            use_dora=use_dora,
         )
 
         # self.peft_config is a LoraConfig object rather than a dictionary,
@@ -610,10 +622,57 @@ class Model:
         # change the model, but zeroing A too keeps saved adapters reproducible.
         self._zero_lora_weights()
 
+        if use_dora:
+            self._reset_dora_magnitudes()
+            # The DoRA weight norms only change when A or B do, so they are cached
+            # between forward passes (in eval mode). Whoever changes A or B must
+            # call clear_adapter_caches(), which _zero_lora_weights() does.
+            DoraCaching()(enabled=True)
+            # PEFT creates the adapter modules in training mode, in which DoRA
+            # doesn't cache (and Heretic never trains through the forward pass).
+            for module in self.model.modules():
+                if isinstance(module, DoraLinearLayer):
+                    module.eval()
+
     def _zero_lora_weights(self):
         for name, module in self.model.named_modules():
             if ("lora_A" in name or "lora_B" in name) and hasattr(module, "weight"):
                 torch.nn.init.zeros_(module.weight)
+        self.clear_adapter_caches()
+
+    def clear_adapter_caches(self) -> None:
+        """Drops cached DoRA weight norms. Call after changing LoRA A or B."""
+        assert self.model is not None
+        for module in self.model.modules():
+            if isinstance(module, DoraLinearLayer):
+                module._cache_clear()
+
+    def _reset_dora_magnitudes(self) -> None:
+        """
+        Sets each DoRA magnitude to the row norms of the base weight, computed
+        exactly as the DoRA forward pass computes ||W + BA|| when B is zero.
+
+        PEFT initializes the magnitudes with slightly different arithmetic, so
+        m / ||W|| would not be exactly 1 in low-precision dtypes, and a module
+        with a zero adapter would still be rescaled slightly.
+        """
+        assert self.model is not None
+        with torch.no_grad():
+            for module in self.model.modules():
+                magnitudes = getattr(module, "lora_magnitude_vector", None)
+                if not isinstance(module, BaseTunerLayer) or not magnitudes:
+                    continue
+                lora = cast(Any, module)
+                for adapter, magnitude in magnitudes.items():
+                    lora_A = cast(Tensor, lora.lora_A[adapter].weight)
+                    weight = dequantize_module_weight(module.get_base_layer()).to(
+                        device=lora_A.device, dtype=lora_A.dtype
+                    )
+                    magnitude.weight.copy_(
+                        magnitude.get_weight_norm(
+                            weight, torch.zeros_like(weight), lora.scaling[adapter]
+                        )
+                    )
 
     def _bind_checkpoint(self) -> None:
         """

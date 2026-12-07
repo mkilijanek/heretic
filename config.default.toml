@@ -400,6 +400,15 @@ column = "text"
 # intelligence retention (see Lai 2025, "Magnitude-Preserving Orthogonal Ablation").
 preserve_row_magnitudes = true
 
+# Whether the modified model applies the row normalization that the loss
+# optimizes when preserve_row_magnitudes is enabled. Without it, the loss
+# is computed for the row-normalized matrix, but the model uses the plain
+# W + BA, whose row magnitudes can be far larger, since growing them doesn't
+# affect the loss. When enabled, the adapters are DoRA adapters whose
+# magnitudes are fixed to the original row norms, which apply exactly the
+# optimized matrix (and export it when merged). Requires preserve_row_magnitudes.
+apply_row_normalization = false
+
 # The rank of the LoRA adapter to use.
 # While mathematically, ARA is of "arbitrary" rank, experiments have shown that
 # singular values tend to drop rapidly after a few dozen dimensions, and approximating
