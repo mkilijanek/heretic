@@ -1,14 +1,34 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2025-2026  Philipp Emanuel Weidmann <pew@worldwidemann.com> + contributors
 
+import math
+
 import torch
 import torch.nn.functional as F
 from pydantic import BaseModel, Field
+from torch import Tensor
 
 from heretic.config import DatasetSpecification, SingleDatasetSpecification
 from heretic.plugin import Context
 from heretic.scorer import Score, Scorer
 from heretic.utils import format_dataset_specification, print
+
+
+def kl_divergence_batchmean(logprobs: Tensor, baseline_logprobs: Tensor) -> float:
+    """
+    KL(baseline || current), summed over the vocabulary and averaged over prompts.
+
+    Equal to ``F.kl_div(..., reduction="batchmean", log_target=True)``, except
+    that tokens the baseline gives probability 0 (logit -inf, e.g. masked by
+    the model) contribute 0, as KL divergence defines, instead of making the
+    result NaN through 0 * -inf. A NaN result (e.g. from NaN logits of a
+    broken modification) is reported as infinitely bad: Optuna discards trials
+    with NaN values as failed, so the sampler would learn nothing from them.
+    """
+    terms = F.kl_div(logprobs, baseline_logprobs, reduction="none", log_target=True)
+    terms = terms.masked_fill(baseline_logprobs == -math.inf, 0)
+    kl_divergence = (terms.sum() / logprobs.shape[0]).item()
+    return math.inf if math.isnan(kl_divergence) else kl_divergence
 
 
 class Settings(BaseModel):
@@ -63,12 +83,7 @@ class KLDivergence(Scorer):
             logits = logits.float()
         logprobs = F.log_softmax(logits, dim=-1)
 
-        kl_divergence = F.kl_div(
-            logprobs,
-            self._baseline_logprobs,
-            reduction="batchmean",
-            log_target=True,
-        ).item()
+        kl_divergence = kl_divergence_batchmean(logprobs, self._baseline_logprobs)
 
         return Score(
             value=kl_divergence,
