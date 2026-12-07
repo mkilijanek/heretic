@@ -93,7 +93,7 @@ class ReproductionRevisionTests(unittest.TestCase):
 
     def test_unselected_revision_records_head(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            settings, manifest, lookup = self.create_folder(Path(directory), None)
+            _, manifest, lookup = self.create_folder(Path(directory), None)
         lookup.assert_called_once_with("org/base", revision=None)
         self.assertEqual(manifest["settings"]["model_commit"], FULL_HASH)
 
@@ -127,7 +127,7 @@ class ModelCardRevisionTests(unittest.TestCase):
         return card, download, load
 
     def test_card_comes_from_the_selected_revision(self) -> None:
-        card, download, load = self.create_card("a" * 40)
+        card, download, _ = self.create_card("a" * 40)
         download.assert_called_once_with("org/base", "README.md", revision="a" * 40)
         assert card is not None
         self.assertIn("Selected revision", card.text)
