@@ -10,6 +10,7 @@ from pydantic import BaseModel
 from .config import DatasetSpecification, ScorerConfig, Settings
 from .model import Model
 from .plugin import Context, is_builtin_plugin, load_plugin
+from .response_log import ResponseLog
 from .scorer import Score, Scorer
 from .utils import parse_study_direction, print
 
@@ -36,9 +37,19 @@ class Evaluator:
         self.model = model
         self._scorer_entries: list[ScorerEntry] = []
 
+        self.response_log = (
+            None
+            if settings.response_log_file is None
+            else ResponseLog(settings.response_log_file)
+        )
+
         print()
         print("Loading and initializing scorers...")
         self._load_and_init_scorers()
+
+        if self.response_log is not None:
+            print()
+            print(f"Logging responses to [bold]{self.response_log.path}[/]")
 
         print()
         print("Getting baseline scores...")
@@ -138,14 +149,28 @@ class Evaluator:
             is_builtin_plugin(entry.config.plugin) for entry in self._scorer_entries
         )
 
-    def get_scores(self) -> list[tuple[str, Score]]:
+    def get_scores(
+        self,
+        trial: int | None = None,
+        phase: str = "trial",
+    ) -> list[tuple[str, Score]]:
         """
         Run all scorers and return their scores and names
+
+        Args:
+            trial: Index of the trial being evaluated, for the response log.
+            phase: Evaluation phase, for the response log.
 
         Returns:
             List of `Score` from each scorer and its name.
         """
-        ctx = Context(settings=self.settings, model=self.model)
+        ctx = Context(
+            settings=self.settings,
+            model=self.model,
+            response_log=self.response_log,
+            phase=phase,
+            trial=trial,
+        )
         return [
             (entry.name, entry.scorer.get_score(ctx)) for entry in self._scorer_entries
         ]
@@ -157,7 +182,12 @@ class Evaluator:
         Returns:
             List of `Score` from each scorer and its name.
         """
-        ctx = Context(settings=self.settings, model=self.model)
+        ctx = Context(
+            settings=self.settings,
+            model=self.model,
+            response_log=self.response_log,
+            phase="baseline",
+        )
         return [
             (entry.name, entry.scorer.get_baseline_score(ctx))
             for entry in self._scorer_entries

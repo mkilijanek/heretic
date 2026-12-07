@@ -630,7 +630,7 @@ def run():
         settings.gguf_file = None  # The evaluation target is a separate checkpoint.
         model.reset_model()
         print("* Evaluating...")
-        for name, score in evaluator.get_scores():
+        for name, score in evaluator.get_scores(phase="evaluation"):
             print(f"  * [bold]{name}:[/] [green]{score.rich_display}[/]")
         return
 
@@ -694,7 +694,7 @@ def run():
         print(f"* Modifying model using {modifier_name}...")
         modifier.modify_model(ctx, parameters)
         print("* Evaluating...")
-        scores = evaluator.get_scores()
+        scores = evaluator.get_scores(trial=trial_index)
         objective_values = evaluator.get_objective_values(scores)
         for name, score in scores:
             print(f"  * [bold]{name}:[/] [green]{score.rich_display}[/]")
