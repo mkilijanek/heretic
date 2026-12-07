@@ -91,6 +91,8 @@ above, or write your own. See [`config.default.toml`](/config.default.toml)
 for available configuration options. Heretic loads the configuration from
 `config.toml` in the working directory by default, or from the file path in the
 `HERETIC_CONFIG_FILE` environment variable.
+The [configuration guide](/docs/configuration.md) explains how to write your
+own configuration file, use local datasets, and choose which dataset goes where.
 
 > [!IMPORTANT]
 >
