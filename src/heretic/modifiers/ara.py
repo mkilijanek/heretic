@@ -107,6 +107,30 @@ class Settings(BaseModel):
         description="Number of past updates to store for approximating the Hessian matrix in the L-BFGS optimizer.",
     )
 
+    constrain_to_input_span: bool = Field(
+        default=False,
+        description=(
+            "Whether to restrict the weight change to the span of the captured module inputs. "
+            "The ARA loss only sees the matrix applied to the good and bad prompts' inputs, "
+            "so without this, the adapter is unconstrained on all other input directions "
+            "(e.g. LoRA A keeps its random initialization there), which affects other prompts "
+            "but not the loss. When enabled, LoRA A is optimized within the input span only, "
+            "so the matrix is left exactly unchanged on directions the loss cannot see."
+        ),
+    )
+
+    input_span_tolerance: float = Field(
+        default=1e-3,
+        gt=0,
+        lt=1,
+        description=(
+            "Relative singular value below which an input direction counts as unobserved "
+            "when constrain_to_input_span is enabled. The loss depends on a direction's "
+            "singular value squared, so directions below about 3.5e-4 (the square root "
+            "of the float32 machine epsilon) affect the loss less than float32 resolution."
+        ),
+    )
+
     print_loss: bool = Field(
         default=False,
         description="Whether to print the loss value for each L-BFGS optimization step.",
@@ -119,6 +143,21 @@ def mean_distances_to_knn(a: Tensor, b: Tensor, k: int) -> Tensor:
     distances = torch.cdist(a, b)
     nearest_distances, _ = distances.topk(k, dim=1, largest=False)
     return nearest_distances.mean(1)
+
+
+def input_span_basis(inputs: Tensor, tolerance: float) -> Tensor:
+    """
+    Orthonormal basis (as columns) of the numerical row span of `inputs`.
+
+    Directions whose singular value is below `tolerance` times the largest one
+    are dropped: the loss is nearly blind to them, so leaving them free would let
+    the optimizer change the matrix there without any corrective force.
+    """
+    _, singular_values, Vh = LA.svd(inputs, full_matrices=False)
+    if singular_values.numel() == 0 or singular_values[0] == 0:
+        return inputs.new_zeros((inputs.shape[1], 0))
+    keep = singular_values > tolerance * singular_values[0]
+    return Vh[keep].T.contiguous()
 
 
 # The objective function at the heart of ARA.
@@ -316,6 +355,34 @@ class ARA(Modifier[Parameters]):
                     bad_input = bad_input.float().to(lora_A.device)
                     bad_output = bad_output.float().to(lora_A.device)
 
+                    # With the input span constraint, A = C @ basis.T, and C (not A)
+                    # is optimized. Every row of A then lies in the span of the inputs,
+                    # so B @ A is exactly zero on all input directions orthogonal to it.
+                    # The gradient alone does not achieve this: d(loss)/dA lies in the
+                    # input span, so the components of the random initialization of A
+                    # outside of it would never change, while B scales them up.
+                    basis: Tensor | None = None
+                    if self.settings.constrain_to_input_span:
+                        basis = input_span_basis(
+                            torch.cat([good_input, bad_input]),
+                            self.settings.input_span_tolerance,
+                        )
+                        if basis.shape[1] == 0:
+                            # All inputs are zero, so there is nothing the loss can
+                            # observe; leave this module's adapter at zero.
+                            with torch.no_grad():
+                                lora_A.zero_()
+                            continue
+                        coefficients = (
+                            (initial_A.to(lora_A.device) @ basis)
+                            .detach()
+                            .requires_grad_(True)
+                        )
+                        # The inputs only enter the low-rank term through their
+                        # coordinates in the basis.
+                        good_coordinates = good_input @ basis
+                        bad_coordinates = bad_input @ basis
+
                     # The base product input @ W_base.T does not depend on the adapter,
                     # so compute it once here (in float32, from the float32 weight)
                     # instead of on every closure evaluation. It must not be taken from
@@ -338,14 +405,23 @@ class ARA(Modifier[Parameters]):
                         # low-rank second term is recomputed. This avoids materializing
                         # the dense effective weight and the full input @ W_eff.T product
                         # on every closure evaluation.
-                        new_good_output = good_product + (good_input @ A.T) @ B.T
-                        new_bad_output = bad_product + (bad_input @ A.T) @ B.T
+                        if basis is None:
+                            new_good_output = good_product + (good_input @ A.T) @ B.T
+                            new_bad_output = bad_product + (bad_input @ A.T) @ B.T
+                            delta = B @ A
+                        else:
+                            # A is C @ basis.T, so input @ A.T = (input @ basis) @ C.T.
+                            new_good_output = (
+                                good_product + (good_coordinates @ A.T) @ B.T
+                            )
+                            new_bad_output = bad_product + (bad_coordinates @ A.T) @ B.T
+                            delta = (B @ A) @ basis.T
 
                         if self.settings.preserve_row_magnitudes:
                             # Row normalization rescales each output row by
                             # (original row norm / effective row norm), which applies
                             # directly to the outputs as a per-column factor.
-                            eff_row_norms = LA.vector_norm(W_base + (B @ A), dim=1)
+                            eff_row_norms = LA.vector_norm(W_base + delta, dim=1)
                             scale = W_row_norms.squeeze(1) / eff_row_norms
                             new_good_output = new_good_output * scale
                             new_bad_output = new_bad_output * scale
@@ -362,8 +438,11 @@ class ARA(Modifier[Parameters]):
                             parameters,
                         )
 
+                    # Without the constraint, A itself is optimized.
+                    optimized_A = lora_A if basis is None else coefficients
+
                     optimizer = LBFGS(
-                        [lora_A, lora_B],
+                        [optimized_A, lora_B],
                         lr=self.settings.learning_rate,
                         max_iter=self.settings.max_iter,
                         history_size=self.settings.history_size,
@@ -372,7 +451,7 @@ class ARA(Modifier[Parameters]):
 
                     def closure() -> Tensor:
                         optimizer.zero_grad()
-                        loss = objective(lora_A, lora_B)
+                        loss = objective(optimized_A, lora_B)
                         loss.backward()
                         return loss
 
@@ -388,6 +467,10 @@ class ARA(Modifier[Parameters]):
                     # per processed weight) and can easily consume tens of GB of VRAM,
                     # causing out-of-memory errors during the subsequent evaluation.
                     optimizer.zero_grad(set_to_none=True)
+
+                    if basis is not None:
+                        with torch.no_grad():
+                            lora_A.copy_(coefficients @ basis.T)
 
     def reset_model(self, ctx: Context) -> None:
         model = ctx.get_model()
