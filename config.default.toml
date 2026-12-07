@@ -408,6 +408,20 @@ max_iter = 20
 # Number of past updates to store for approximating the Hessian matrix in the L-BFGS optimizer.
 history_size = 10
 
+# Whether to restrict the weight change to the span of the captured module inputs.
+# The ARA loss only sees the matrix applied to the good and bad prompts' inputs,
+# so without this, the adapter is unconstrained on all other input directions
+# (e.g. LoRA A keeps its random initialization there), which affects other prompts
+# but not the loss. When enabled, LoRA A is optimized within the input span only,
+# so the matrix is left exactly unchanged on directions the loss cannot see.
+constrain_to_input_span = false
+
+# Relative singular value below which an input direction counts as unobserved
+# when constrain_to_input_span is enabled. The loss depends on a direction's
+# singular value squared, so directions below about 3.5e-4 (the square root
+# of the float32 machine epsilon) affect the loss less than float32 resolution.
+input_span_tolerance = 1e-3
+
 # Whether to print the loss value for each L-BFGS optimization step.
 print_loss = false
 
