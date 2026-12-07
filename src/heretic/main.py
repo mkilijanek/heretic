@@ -313,11 +313,6 @@ def run():
             reproduction_information["settings"], settings
         )
 
-    if settings.seed is None:
-        settings.seed = random.randint(0, 2**32 - 1)
-
-    transformers.set_seed(settings.seed)
-
     print(get_accelerator_info())
 
     if settings.print_debug_information:
@@ -467,6 +462,13 @@ def run():
                 f"Downloading model [bold]{settings.evaluate_model}[/] from ModelScope..."
             )
             settings.evaluate_model = download_from_modelscope(settings.evaluate_model)
+
+    # Seed only now: continuing a checkpointed study restores its settings,
+    # including the seed, after the launch settings were parsed.
+    if settings.seed is None:
+        settings.seed = random.randint(0, 2**32 - 1)
+
+    transformers.set_seed(settings.seed)
 
     hub_session = HubSession()
     model = Model(settings)
