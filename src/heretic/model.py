@@ -6,6 +6,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
 from datetime import datetime, timezone
 from fnmatch import fnmatchcase
+from pathlib import Path
 from typing import Any, TypeAlias, TypeVar, cast
 
 import torch
@@ -47,6 +48,10 @@ DEFAULT_LAYER_MODULE_PATTERNS = frozenset(
     for patterns in default_layer_module_targets().values()
     for pattern in patterns
 )
+
+
+class ExportVerificationError(RuntimeError):
+    """A saved model does not load back completely."""
 
 
 def get_model_class(
@@ -1043,6 +1048,51 @@ class Model:
                 print(f"* Converting merged model to {export_dtype}...")
                 merged_model = merged_model.to(export_dtype)
             return merged_model
+
+    def verify_saved_model(self, directory: str | Path) -> None:
+        """
+        Checks that a merged model saved to `directory` loads back completely.
+
+        The model is reloaded on the meta device, so no weight data is read.
+        Raises `ExportVerificationError` if any tensor is missing, unexpected or
+        has a different shape than the architecture expects.
+        """
+        directory = str(directory)
+        print("* Verifying the saved model...")
+        try:
+            # With output_loading_info, from_pretrained returns (model, info).
+            _, loading_info = cast(
+                tuple[Any, dict[str, Any]],
+                get_model_class(directory).from_pretrained(
+                    directory,
+                    device_map="meta",
+                    output_loading_info=True,
+                    trust_remote_code=True
+                    if self.settings.model in self.trusted_models
+                    else None,
+                ),
+            )
+        except Exception as error:
+            raise ExportVerificationError(
+                f"The model saved to {directory} does not load back: {error}"
+            ) from error
+
+        problems = {
+            kind: sorted(str(key) for key in keys)
+            for kind, keys in loading_info.items()
+            if keys
+        }
+        if problems:
+            details = "; ".join(
+                f"{kind}: {', '.join(keys[:10])}"
+                + (f" (and {len(keys) - 10} more)" if len(keys) > 10 else "")
+                for kind, keys in problems.items()
+            )
+            raise ExportVerificationError(
+                f"The model saved to {directory} does not load back completely. "
+                f"{details}"
+            )
+        print("* The saved model loads back completely")
 
     def reset_model(self) -> bool:
         """

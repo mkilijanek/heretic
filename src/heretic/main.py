@@ -51,6 +51,7 @@ import json
 import logging
 import random
 import re
+import tempfile
 import time
 import warnings
 from importlib.metadata import version
@@ -88,7 +89,12 @@ from .config import (
 )
 from .evaluator import Evaluator
 from .hub_session import HubSession
-from .model import Model, chat_template_thinking_switch, get_model_class
+from .model import (
+    ExportVerificationError,
+    Model,
+    chat_template_thinking_switch,
+    get_model_class,
+)
 from .modifier import load_and_init_modifiers
 from .plugin import (
     PLUGIN_TABLE_NAMESPACES,
@@ -1131,6 +1137,8 @@ def run():
                                 )
                                 del merged_model
                                 empty_cache()
+                                if settings.verify_export:
+                                    model.verify_saved_model(save_directory)
                                 model.tokenizer.save_pretrained(save_directory)
                                 if model.processor is not None:
                                     model.processor.save_pretrained(save_directory)
@@ -1302,8 +1310,26 @@ def run():
                                     token=token,
                                 )
                             else:
-                                print("Uploading merged model...")
                                 merged_model = model.get_merged_model()
+                                if settings.verify_export:
+                                    # Checked before anything is published.
+                                    print(
+                                        "Saving merged model to a temporary directory for verification..."
+                                    )
+                                    with tempfile.TemporaryDirectory(
+                                        prefix="heretic-verify-"
+                                    ) as verify_directory:
+                                        merged_model.save_pretrained(
+                                            verify_directory,
+                                            max_shard_size=settings.max_shard_size,
+                                        )
+                                        try:
+                                            model.verify_saved_model(verify_directory)
+                                        except ExportVerificationError:
+                                            del merged_model
+                                            empty_cache()
+                                            raise
+                                print("Uploading merged model...")
                                 merged_model.push_to_hub(
                                     repo_id,  # ty: ignore[invalid-argument-type]
                                     private=private,
