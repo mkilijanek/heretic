@@ -149,6 +149,51 @@ class ModuleIOTests(unittest.TestCase):
                 model.get_module_io(self._prompts())
         self.assertFalse(projection._forward_hooks)
 
+    def test_rejects_module_reused_within_one_forward_pass(self) -> None:
+        # Looped (recurrent-depth) models run the same decoder layer several
+        # times per forward pass; there is no single I/O pair to capture.
+        model, _, _ = self._build_model(flatten=False)
+        tiny = cast(_TinyModel, model.model)
+        layer = cast(nn.ModuleList, tiny.model.layers)[0]
+
+        def looped_generate(input_ids: Tensor, **kwargs: Any) -> Tensor:
+            hidden_states = tiny.embeddings[input_ids]
+            for _ in range(2):
+                # Pad the 3-wide projection back to the 4-wide residual width.
+                hidden_states = nn.functional.pad(
+                    cast(nn.Module, layer.mlp)(hidden_states), (0, 1)
+                )
+            return input_ids
+
+        projection = model.get_layer_modules(0)["mlp.down_proj"][0]
+        with patch.object(tiny, "generate", side_effect=looped_generate):
+            with self.assertRaisesRegex(ValueError, "ran more than once"):
+                model.get_module_io(self._prompts())
+        self.assertFalse(projection._forward_hooks)
+
+    def test_layers_without_invoked_modules_keep_later_indices(self) -> None:
+        model, embeddings, weight = self._build_model(flatten=False)
+        tiny = cast(_TinyModel, model.model)
+        layers = cast(nn.ModuleList, tiny.model.layers)
+        # Prepend a layer whose projection never runs (as when MoE routing
+        # skips every expert of a layer for the captured tokens).
+        skipped = nn.Module()
+        skipped.mlp = _SharedExpertMLP(nn.Linear(4, 3, bias=False), flatten=False)
+        tiny.model.layers = nn.ModuleList([skipped, layers[0]])
+
+        def skip_first_generate(input_ids: Tensor, **kwargs: Any) -> Tensor:
+            cast(nn.Module, layers[0].mlp)(tiny.embeddings[input_ids])
+            return input_ids
+
+        with patch.object(tiny, "generate", side_effect=skip_first_generate):
+            module_io = model.get_module_io(self._prompts())
+
+        self.assertEqual(module_io[0], {})
+        captured_input, captured_output = module_io[1]["mlp.down_proj"][0]
+        expected_input = embeddings[[VOCAB["gamma"], VOCAB["delta"]]]
+        self.assertTrue(torch.equal(captured_input, expected_input))
+        self.assertTrue(torch.allclose(captured_output, expected_input @ weight.T))
+
     def test_rejects_sparse_token_rows_instead_of_guessing_prompt_positions(
         self,
     ) -> None:
