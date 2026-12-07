@@ -499,6 +499,23 @@ full_normalization_lora_rank = 3
 # position of the good and bad prompts, which costs one more pass over them.
 exclude_massive_activations = false
 
+# The maximum number of refusal directions to ablate together. With 1
+# (the default), only the difference-of-means direction is ablated. Higher
+# values add directions from a self-organizing map of the bad prompts'
+# residuals (https://arxiv.org/abs/2511.08379): each map neuron's
+# difference from the good mean is one direction, ranked by how many bad
+# prompts the neuron represents. Each trial then ablates the
+# difference-of-means direction and the top ranked map directions one
+# after the other, with the optimizer choosing how many (up to this value).
+# Requires one more pass over the bad prompts, and LoRA adapters of at
+# least this rank.
+max_direction_count = 1
+
+# The side length of the square self-organizing map used when
+# max_direction_count is greater than 1 (4 gives 16 neurons, as in the
+# paper). It needs at least max_direction_count - 1 neurons.
+som_size = 4
+
 # The symmetric winsorization to apply to the per-prompt, per-layer residual vectors,
 # expressed as the quantile to clamp to (between 0 and 1). Disabled by default.
 # This can tame so-called "massive activations" that occur in some models.
