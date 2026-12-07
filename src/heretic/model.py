@@ -70,6 +70,31 @@ def is_out_of_memory_error(error: BaseException) -> bool:
     return any(marker in message for marker in OUT_OF_MEMORY_ERROR_MARKERS)
 
 
+def uses_remote_code(model: Module) -> bool:
+    """Whether `model` is an instance of a class from a repository's remote code."""
+    # Transformers imports remote code as dynamic modules of this package.
+    return type(model).__module__.startswith("transformers_modules")
+
+
+def drop_unsaved_remote_code_reference(model: Module) -> None:
+    """
+    Removes `auto_map` from the config of a model that runs native code.
+
+    A repository can ship remote code for an architecture that Transformers
+    implements natively; the native code is then used and the remote code is
+    neither run nor saved with the model. Its `auto_map` would still be saved,
+    pointing at files that the export doesn't contain, so loading the export with
+    trust_remote_code=True would fail.
+    """
+    config = getattr(model, "config", None)
+    if (
+        config is not None
+        and not uses_remote_code(model)
+        and getattr(config, "auto_map", None) is not None
+    ):
+        del config.auto_map
+
+
 class ExportVerificationError(RuntimeError):
     """A saved model does not load back completely."""
 
@@ -490,10 +515,16 @@ class Model:
 
                 self.dtype = self.model.dtype
 
-                # If we reach this point and the model requires trust_remote_code,
-                # the user must have agreed when prompted to execute remote code,
-                # because from_pretrained raises an exception otherwise.
-                self.trusted_models.add(settings.model)
+                # If the model runs remote code, the user must have agreed when
+                # prompted to execute it, because from_pretrained raises an
+                # exception otherwise. Later loads (reloads, export) then pass
+                # trust_remote_code=True. A repository that ships remote code for
+                # an architecture Transformers implements natively is loaded with
+                # the native code when trust_remote_code is unset, without asking;
+                # trusting it here would make the later loads silently run the
+                # repository's code instead.
+                if uses_remote_code(self.model):
+                    self.trusted_models.add(settings.model)
 
                 # A test run can reveal dtype-related problems such as the infamous
                 # "RuntimeError: probability tensor contains either `inf`, `nan` or element < 0"
@@ -1054,6 +1085,7 @@ class Model:
             # Merge and unload
             print("* Merging LoRA adapters into base model...")
             merged_model = peft_model.merge_and_unload()
+            drop_unsaved_remote_code_reference(merged_model)
             return merged_model
         else:
             # Non-quantized model - can merge directly
@@ -1067,6 +1099,7 @@ class Model:
                 # so the conversion rounds the final weights only once.
                 print(f"* Converting merged model to {export_dtype}...")
                 merged_model = merged_model.to(export_dtype)
+            drop_unsaved_remote_code_reference(merged_model)
             return merged_model
 
     def verify_saved_model(self, directory: str | Path) -> None:
