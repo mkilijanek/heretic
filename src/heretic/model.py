@@ -387,7 +387,8 @@ class Model:
         self.processor = None
         if (
             self.gguf_file is None
-            and get_model_class(self.pretrained_model_id) == AutoModelForImageTextToText
+            and get_model_class(self.pretrained_model_id, **self.revision_kwargs)
+            == AutoModelForImageTextToText
         ):
             self.processor = AutoProcessor.from_pretrained(
                 self.pretrained_model_id,
@@ -800,7 +801,9 @@ class Model:
             print(
                 f"* Loading base model in {export_dtype} on CPU (this may take a while)..."
             )
-            base_model = get_model_class(self.settings.model).from_pretrained(
+            base_model = get_model_class(
+                self.settings.model, **self.revision_kwargs
+            ).from_pretrained(
                 self.settings.model,
                 dtype=export_dtype,
                 device_map="cpu",

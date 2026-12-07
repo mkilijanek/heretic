@@ -420,7 +420,16 @@ def create_model_card(
     card: huggingface_hub.ModelCard | None
     if is_hf_path(settings.model):
         try:
-            card = huggingface_hub.ModelCard.load(settings.model)
+            card_source = settings.model
+            if settings.model_commit is not None:
+                # ModelCard.load cannot select a revision, so download the card
+                # from the revision the model was loaded from.
+                card_source = huggingface_hub.hf_hub_download(
+                    settings.model,
+                    huggingface_hub.constants.REPOCARD_NAME,
+                    revision=settings.model_commit,
+                )
+            card = huggingface_hub.ModelCard.load(card_source)
         except huggingface_hub.errors.EntryNotFoundError:
             # The repository exists but has no README.
             card = None
@@ -806,8 +815,13 @@ def create_reproduce_folder(
 
     checkpoint_filename = Path(checkpoint_path).name
 
-    # Fetch commit hash for the base model.
-    settings.model_commit = huggingface_hub.model_info(settings.model).sha
+    # Record the full commit hash of the revision the base model was loaded
+    # from. Resolving it (rather than querying HEAD) keeps an explicitly
+    # selected commit, and turns a branch or tag into an immutable hash.
+    settings.model_commit = huggingface_hub.model_info(
+        settings.model,
+        revision=settings.model_commit,
+    ).sha
 
     # Strip microseconds and timezone for a clean format.
     timestamp = (
