@@ -13,14 +13,13 @@ import torch.nn.functional as F
 from optuna import Trial
 from peft.tuners.lora.layer import Linear
 from pydantic import (
-    BaseModel,
     Field,
     PositiveInt,
 )
 from torch import Tensor
 
 from heretic.config import DatasetSpecification, SingleDatasetSpecification
-from heretic.modifier import Context, Modifier, Serializable
+from heretic.modifier import Context, Modifier, ParameterRangeSettings, Serializable
 from heretic.utils import format_dataset_specification, print
 
 
@@ -75,7 +74,7 @@ class RowNormalization(str, Enum):
     FULL = "full"
 
 
-class Settings(BaseModel):
+class Settings(ParameterRangeSettings):
     good_prompts: DatasetSpecification = Field(
         default=SingleDatasetSpecification(
             dataset="mlabonne/harmless_alpaca",
@@ -227,7 +226,8 @@ class Abliteration(Modifier[Parameters]):
     def suggest_parameters(self, ctx: Context, trial: Trial) -> Parameters:
         model = ctx.get_model()
 
-        direction_scope = trial.suggest_categorical(
+        direction_scope = self.suggest_categorical(
+            trial,
             "direction_scope",
             [
                 "global",
@@ -244,10 +244,12 @@ class Abliteration(Modifier[Parameters]):
         # Note that we always sample this parameter even though we only need it for
         # the "global" direction scope. The reason is that multivariate TPE doesn't
         # work with conditional or variable-range parameters.
-        direction_index = trial.suggest_float(
+        direction_index = self.suggest_float(
+            trial,
             "direction_index",
             0.4 * last_layer_index,
             0.9 * last_layer_index,
+            domain=(0.0, last_layer_index),
         )
 
         if direction_scope == "per layer":
@@ -270,13 +272,15 @@ class Abliteration(Modifier[Parameters]):
             max_weight_lower_bound = -0.25 if component == "mlp.down_proj" else 0.8
             max_weight = max(
                 0.0,
-                trial.suggest_float(
+                self.suggest_float(
+                    trial,
                     f"{component}.max_weight",
                     max_weight_lower_bound,
                     1.5,
                 ),
             )
-            max_weight_position = trial.suggest_float(
+            max_weight_position = self.suggest_float(
+                trial,
                 f"{component}.max_weight_position",
                 0.6 * last_layer_index,
                 1.0 * last_layer_index,
@@ -284,15 +288,20 @@ class Abliteration(Modifier[Parameters]):
             # For sampling purposes, min_weight is expressed as a fraction of max_weight,
             # again because multivariate TPE doesn't support variable-range parameters.
             # The value is transformed into the actual min_weight value below.
-            min_weight = trial.suggest_float(
+            min_weight = self.suggest_float(
+                trial,
                 f"{component}.min_weight",
                 0.0,
                 1.0,
+                domain=(0.0, 1.0),
             )
-            min_weight_distance = trial.suggest_float(
+            # The weight is interpolated over this distance, so it must be positive.
+            min_weight_distance = self.suggest_float(
+                trial,
                 f"{component}.min_weight_distance",
                 1.0,
                 max(0.6 * last_layer_index, 1.0),
+                domain=(1e-6, math.inf),
             )
 
             weight_distributions[component] = WeightDistribution(

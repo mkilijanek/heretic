@@ -714,6 +714,7 @@ def run():
 
         ctx = Context(settings=settings, model=model)
         parameters = modifier.suggest_parameters(ctx, trial)
+        modifier.check_parameter_ranges()
         trial.set_user_attr("parameters", parameters.to_dict())
 
         print()

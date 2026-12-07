@@ -82,6 +82,27 @@ value, or (`"none"`) only reports it.
 
 Each plugin's settings are documented in its section of `config.default.toml`.
 
+### Narrowing or fixing the parameter search
+
+Modifiers sample their parameters from built-in ranges. To change a range, set
+`parameter_ranges` in the modifier's table. Numeric parameters take `low`
+and/or `high`; setting both to the same value fixes the parameter.
+Categorical parameters take `choices`:
+
+```toml
+[modifier.ARA]
+parameter_ranges = { steer_bad_behavior_weight = { low = 0.01, high = 0.5 }, neighbor_count = { low = 5, high = 5 } }
+
+[modifier.Abliteration]
+parameter_ranges = { direction_scope = { choices = ["global"] } }
+```
+
+A range can't leave the values a parameter supports (for example, ARA's
+`neighbor_count` can't exceed the number of good or bad prompts). A name that
+the modifier doesn't sample stops the run with a list of its parameter names.
+The ranges are part of the settings saved with a study and its reproduction
+information.
+
 > [!IMPORTANT]
 > TOML tables must come **after** all top-level settings. A plain
 > `key = value` line written below a `[table]` header belongs to that table,
