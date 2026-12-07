@@ -4,6 +4,13 @@
 # Rename this file to config.toml, place it in the working directory
 # that you run Heretic from, and edit the configuration to your liking.
 
+# Where to download models from: "huggingface" (Hugging Face Hub)
+# or "modelscope" (ModelScope, requires `pip install modelscope`).
+# With "modelscope", --model is a ModelScope model ID and model_commit a ModelScope revision.
+# The snapshot is downloaded once and then processed as a local model.
+# Datasets are still loaded from Hugging Face.
+model_source = "huggingface"
+
 # List of PyTorch dtypes to try when loading model tensors.
 # If loading with a dtype fails, the next dtype in the list will be tried.
 dtypes = [
