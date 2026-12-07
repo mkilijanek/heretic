@@ -32,6 +32,9 @@ All in an afternoon, on your gaming PC.
 which can reduce the amount of VRAM required to process a model to the same amount
 that is used to run a typical quantized version of it, at a slight accuracy cost.
 Set the `quantization` option to `bnb_4bit` to enable this.
+Checkpoints that are already quantized with bitsandbytes can be modified as well;
+they are exported with dense weights, because requantizing would round away much
+of the change.
 
 Heretic is a unique tool that lets you do what only corporations with access
 to massive computing power usually do: *Modify,* rather than merely run,
