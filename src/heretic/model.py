@@ -1125,6 +1125,7 @@ class Model:
         inputs, outputs = self.generate(
             prompts,
             max_new_tokens=self.settings.max_response_length,
+            return_dict_in_generate=False,
         )
 
         return self.tokenizer.batch_decode(
@@ -1633,6 +1634,7 @@ class Model:
             **inputs,
             streamer=streamer,
             max_new_tokens=4096,
+            return_dict_in_generate=False,
         )  # ty:ignore[call-non-callable]
 
         # This cast is valid because str is the return type
