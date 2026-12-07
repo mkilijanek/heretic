@@ -641,6 +641,13 @@ class Settings(BaseSettings):
         description="System prompt to use when prompting the model.",
     )
 
+    chat_thinking: bool | None = Field(
+        default=None,
+        description="Whether to enable thinking when chatting with a model whose chat template can switch it on or off, or unset to prompt the user.",
+        # Only affects interactive chat, not the modified model.
+        exclude=True,
+    )
+
     enable_shell: bool = Field(
         default=False,
         description=(

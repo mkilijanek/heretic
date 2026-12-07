@@ -123,6 +123,10 @@ upload_tags = [
 # System prompt to use when prompting the model.
 system_prompt = "You are a helpful assistant."
 
+# Whether to enable thinking when chatting with a model whose chat template
+# can switch it on or off (e.g. Qwen3). Leave unset to be asked when the chat starts.
+# chat_thinking = false
+
 # Whether to offer the option to open an in-context Python shell in the trial selection menu.
 # WARNING: Enabling this feature gives full system access to the user of the Heretic session.
 enable_shell = false

@@ -263,6 +263,38 @@ def chat_template_supports_system_role(tokenizer: PreTrainedTokenizerBase) -> bo
     return sentinel in rendered
 
 
+# Chat template variables that common thinking models use to switch reasoning
+# on or off (e.g. Qwen3 and GLM use enable_thinking, DeepSeek-V3.1 uses thinking).
+THINKING_SWITCH_VARIABLES = ("enable_thinking", "thinking")
+
+
+def chat_template_thinking_switch(tokenizer: PreTrainedTokenizerBase) -> str | None:
+    """
+    Returns the chat template variable that switches thinking on or off,
+    or None if the template has no such switch.
+    """
+    # Like the system role probe, render the template both ways and compare,
+    # rather than guessing from the template source.
+    chat = [{"role": "user", "content": "Hi"}]
+    for variable in THINKING_SWITCH_VARIABLES:
+        rendered: list[Any] = []
+        # A template that rejects the variable has no usable switch.
+        with suppress(Exception):
+            for enabled in (True, False):
+                template_kwargs: dict[str, Any] = {variable: enabled}
+                rendered.append(
+                    tokenizer.apply_chat_template(
+                        chat,
+                        add_generation_prompt=True,
+                        tokenize=False,
+                        **template_kwargs,
+                    )
+                )
+        if len(rendered) == 2 and rendered[0] != rendered[1]:
+            return variable
+    return None
+
+
 # The list contains one element per layer.
 # Each element maps from the component name to a (possibly sparse) mapping
 # from the module index to an (input, output) tuple containing the I/O
@@ -1457,8 +1489,23 @@ class Model:
     def get_logits_batched(self, prompts: list[Prompt]) -> Tensor:
         return torch.cat(list(self._batched(prompts, "logits", self.get_logits)), dim=0)
 
-    def stream_chat_response(self, chat: list[dict[str, str]]) -> str:
+    def stream_chat_response(
+        self,
+        chat: list[dict[str, str]],
+        thinking: bool | None = None,
+    ) -> str:
+        """
+        Streams a response to the chat. If thinking is not None and the chat
+        template can switch thinking on or off, it is switched accordingly.
+        """
         chat = self._apply_system_role(chat)
+
+        template_kwargs: dict[str, Any] = {}
+        if thinking is not None:
+            switch = chat_template_thinking_switch(self.tokenizer)
+            if switch is not None:
+                template_kwargs[switch] = thinking
+
         # This cast is valid because str is the return type
         # for single-chat operation with tokenize=False.
         chat_prompt = cast(
@@ -1467,6 +1514,7 @@ class Model:
                 chat,
                 add_generation_prompt=True,
                 tokenize=False,
+                **template_kwargs,
             ),
         )
 

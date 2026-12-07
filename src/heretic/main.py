@@ -88,7 +88,7 @@ from .config import (
 )
 from .evaluator import Evaluator
 from .hub_session import HubSession
-from .model import Model, get_model_class
+from .model import Model, chat_template_thinking_switch, get_model_class
 from .modifier import load_and_init_modifiers
 from .plugin import Context, is_builtin_plugin
 from .reproduce import (
@@ -1377,6 +1377,38 @@ def run():
                                 "[cyan]Press Ctrl+C at any time to return to the menu.[/]"
                             )
 
+                            thinking = None
+                            thinking_switch = chat_template_thinking_switch(
+                                model.tokenizer
+                            )
+                            if thinking_switch is not None:
+                                thinking = ask_if_unset(
+                                    settings.chat_thinking,
+                                    questionary.select(
+                                        "The chat template can switch thinking on or off:",
+                                        choices=[
+                                            Choice(
+                                                title="Use the template default",
+                                                value="default",
+                                            ),
+                                            Choice(
+                                                title="Enable thinking",
+                                                value=True,
+                                            ),
+                                            Choice(
+                                                title="Disable thinking",
+                                                value=False,
+                                            ),
+                                        ],
+                                        style=Style([("highlighted", "reverse")]),
+                                    ),
+                                )
+                                if thinking is None:
+                                    # Ctrl+C in the prompt returns to the menu.
+                                    continue
+                                if thinking == "default":
+                                    thinking = None
+
                             chat = [
                                 {"role": "system", "content": settings.system_prompt},
                             ]
@@ -1392,7 +1424,9 @@ def run():
                                     chat.append({"role": "user", "content": message})
 
                                     print("[bold]Assistant:[/] ", end="")
-                                    response = model.stream_chat_response(chat)
+                                    response = model.stream_chat_response(
+                                        chat, thinking=thinking
+                                    )
                                     chat.append(
                                         {"role": "assistant", "content": response}
                                     )
