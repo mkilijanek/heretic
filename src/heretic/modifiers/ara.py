@@ -76,6 +76,20 @@ class Settings(ParameterRangeSettings):
         ),
     )
 
+    apply_row_normalization: bool = Field(
+        default=False,
+        description=(
+            "Whether the modified model applies the row normalization that the loss "
+            "optimizes when preserve_row_magnitudes is enabled. Without it, the loss "
+            "is computed for the row-normalized matrix, but the model uses the plain "
+            "W + BA, whose row magnitudes can be far larger, since growing them doesn't "
+            "affect the loss. When enabled, the adapters are DoRA adapters whose "
+            "magnitudes are fixed to the original row norms, which apply exactly the "
+            "optimized matrix (and export it when merged). Requires "
+            "preserve_row_magnitudes."
+        ),
+    )
+
     lora_rank: PositiveInt = Field(
         default=50,
         description=(
@@ -210,6 +224,15 @@ class ARA(Modifier[Parameters]):
         return "Arbitrary-Rank Ablation (ARA)"
 
     def init(self, ctx: Context) -> None:
+        if (
+            self.settings.apply_row_normalization
+            and not self.settings.preserve_row_magnitudes
+        ):
+            raise ValueError(
+                "apply_row_normalization requires preserve_row_magnitudes, "
+                "as there is no row normalization to apply otherwise"
+            )
+
         model = ctx.get_model()
 
         print()
@@ -239,7 +262,10 @@ class ARA(Modifier[Parameters]):
 
         # LoRA B matrices are initialized to zero by default in PEFT,
         # so we don't need to do anything manually.
-        model.apply_lora(self.settings.lora_rank)
+        model.apply_lora(
+            self.settings.lora_rank,
+            use_dora=self.settings.apply_row_normalization,
+        )
 
     def suggest_parameters(self, ctx: Context, trial: Trial) -> Parameters:
         layer_count = len(ctx.get_model().get_layers())
@@ -485,8 +511,14 @@ class ARA(Modifier[Parameters]):
                         with torch.no_grad():
                             lora_A.copy_(coefficients @ basis.T)
 
+        # Cached DoRA weight norms (with apply_row_normalization) are stale now.
+        model.clear_adapter_caches()
+
     def reset_model(self, ctx: Context) -> None:
         model = ctx.get_model()
         fast_path = model.reset_model()
         if not fast_path:
-            model.apply_lora(self.settings.lora_rank)
+            model.apply_lora(
+                self.settings.lora_rank,
+                use_dora=self.settings.apply_row_normalization,
+            )
