@@ -97,18 +97,37 @@ class ResidualFallbackTests(unittest.TestCase):
             self.assertFalse(module._forward_hooks)
             self.assertFalse(module._forward_pre_hooks)
 
-    def test_repeated_decoder_invocations_are_rejected(self):
-        model, underlying = self.model(False)
+    def test_looped_layers_get_the_mean_of_their_passes(self):
+        # Looped (recurrent-depth) models run some layers several times per
+        # forward pass and emit one hidden state per invocation, so the native
+        # states don't map to layers; the hooks assign them instead.
+        model, underlying = self.model(True)
+        inner = underlying.model
+        inputs = torch.arange(24, dtype=torch.float32).reshape(2, 3, 4)
+        layer_inputs = []
 
         def generate(*args, **kwargs):
-            value = torch.zeros(1, 1, 4)
-            value = underlying.model.layers[0](value)
-            underlying.model.layers[0](value)
-            return None, None
+            value = inputs
+            for layer in [inner.layers[0], inner.layers[1], inner.layers[1]]:
+                layer_inputs.append(value)
+                value = layer(value)
+            value = inner.norm(value)
+            states = (*layer_inputs[-3:], value)
+            return None, SimpleNamespace(hidden_states=(states,))
 
         model.generate = Mock(side_effect=generate)
-        with self.assertRaisesRegex(ValueError, "repeated"):
-            model._get_hidden_states_via_hooks([])
+        with torch.no_grad():
+            residuals = model.get_residuals([])
+            final = model.generate([])[1].hidden_states[0][-1]
+
+        # Every call runs the three invocations; the last call is the one above.
+        first, second, third = layer_inputs[-3:]
+        self.assertEqual(residuals.shape, (2, 3, 4))
+        self.assertTrue(torch.allclose(residuals[:, 0], first[:, -1]))
+        self.assertTrue(
+            torch.allclose(residuals[:, 1], (second[:, -1] + third[:, -1]) / 2)
+        )
+        self.assertTrue(torch.allclose(residuals[:, 2], final[:, -1]))
         for module in underlying.modules():
             self.assertFalse(module._forward_hooks)
             self.assertFalse(module._forward_pre_hooks)
