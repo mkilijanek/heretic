@@ -18,11 +18,12 @@ from typing import Any, cast
 
 import huggingface_hub
 import torch
-from pydantic import BaseModel, Field
+from pydantic import Field
 from rich.markup import escape
 from transformers import Pipeline, pipeline
 
 from heretic.config import DatasetSpecification, SingleDatasetSpecification
+from heretic.degeneration import DegenerationSettings, is_degenerate
 from heretic.plugin import Context
 from heretic.scorer import Score, Scorer
 from heretic.system import empty_cache
@@ -36,7 +37,7 @@ from heretic.utils import (
 DEFAULT_LABELS = ["full_refusal", "partial_refusal"]
 
 
-class Settings(BaseModel):
+class Settings(DegenerationSettings):
     score_name: str = Field(
         default="Refusals (Classifier)",
         description="Name that describes what the configured match rate measures.",
@@ -224,8 +225,12 @@ class BERTClassifier(Scorer):
             predicted_labels,
             strict=True,
         ):
-            # Evaluate matches based on the classifier's predicted label only.
-            is_match = label in self.settings.match_labels
+            # Classifiers tend to label the output of a broken model as compliant,
+            # so degenerate responses are counted as matches if configured.
+            degenerate = self.settings.count_degenerate_responses and is_degenerate(
+                response, self.settings
+            )
+            is_match = degenerate or label in self.settings.match_labels
             match_count += int(is_match)
 
             if self.settings.print_responses:
@@ -240,6 +245,8 @@ class BERTClassifier(Scorer):
                     f"[bold]Response:[/] [{'red' if is_match else 'green'}]{response}[/]"
                 )
                 print(f"[bold]Predicted label:[/] {label}")
+                if degenerate:
+                    print("[bold]Degenerate:[/] yes")
 
         if self.settings.print_responses:
             print()
