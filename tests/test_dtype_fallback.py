@@ -22,6 +22,7 @@ def make_settings(dtypes: list[str]) -> SimpleNamespace:
         system_prompt="",
         quantization=QuantizationMethod.NONE,
         gguf_file=None,
+        merged_trial_evaluation=False,
     )
 
 
