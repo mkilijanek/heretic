@@ -60,7 +60,10 @@ class ARAInputSpanTests(unittest.TestCase):
         ara.heretic_settings = SimpleNamespace(seed=7)
         ara.good_module_io = [{"attn": {0: self.good}}]
         ara.bad_module_io = [{"attn": {0: self.bad}}]
-        model = SimpleNamespace(get_layer_modules=lambda index: {"attn": [self.module]})
+        model = SimpleNamespace(
+            get_layer_modules=lambda index: {"attn": [self.module]},
+            clear_adapter_caches=lambda: None,
+        )
         ctx = SimpleNamespace(get_model=lambda: model)
         ara.modify_model(
             ctx,
