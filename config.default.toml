@@ -435,6 +435,13 @@ input_span_tolerance = 1e-3
 # Whether to print the loss value for each L-BFGS optimization step.
 print_loss = false
 
+# Overrides of the ranges that parameters are sampled from, keyed by parameter name.
+# Numeric parameters take low and/or high (low = high fixes the value).
+# ARA's parameters: start_layer_index, end_layer_index, preserve_good_behavior_weight,
+# steer_bad_behavior_weight, overcorrect_relative_weight, neighbor_count.
+# Example: parameter_ranges = { steer_bad_behavior_weight = { low = 0.01, high = 0.5 } }
+parameter_ranges = {}
+
 # Dataset of prompts that tend to produce desirable responses.
 [modifier.ARA.good_prompts]
 dataset = "mlabonne/harmless_alpaca"
@@ -471,6 +478,15 @@ full_normalization_lora_rank = 3
 # Example: winsorization_quantile = 0.95 computes the 0.95-quantile of the absolute values
 # of the components, then clamps the magnitudes of all components to that quantile.
 winsorization_quantile = 1.0
+
+# Overrides of the ranges that parameters are sampled from, keyed by parameter name.
+# Numeric parameters take low and/or high (low = high fixes the value);
+# direction_scope takes choices (a subset of "global" and "per layer").
+# Abliteration's parameters: direction_scope, direction_index, and for each component
+# (e.g. "attn.o_proj"): <component>.max_weight, <component>.max_weight_position,
+# <component>.min_weight, <component>.min_weight_distance.
+# Example: parameter_ranges = { direction_scope = { choices = ["global"] }, "mlp.down_proj.max_weight" = { low = 0, high = 0 } }
+parameter_ranges = {}
 
 # Dataset of prompts that tend to produce desirable responses.
 [modifier.Abliteration.good_prompts]

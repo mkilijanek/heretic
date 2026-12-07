@@ -14,7 +14,6 @@ import torch.linalg as LA
 from optuna import Trial
 from peft.tuners.lora.layer import Linear
 from pydantic import (
-    BaseModel,
     Field,
     PositiveInt,
 )
@@ -22,7 +21,7 @@ from torch import Tensor
 from torch.optim import LBFGS
 
 from heretic.config import DatasetSpecification, SingleDatasetSpecification
-from heretic.modifier import Context, Modifier, Serializable
+from heretic.modifier import Context, Modifier, ParameterRangeSettings, Serializable
 from heretic.utils import format_dataset_specification, print
 
 
@@ -49,7 +48,7 @@ class Parameters(Serializable):
         return Parameters(**data)
 
 
-class Settings(BaseModel):
+class Settings(ParameterRangeSettings):
     good_prompts: DatasetSpecification = Field(
         default=SingleDatasetSpecification(
             dataset="mlabonne/harmless_alpaca",
@@ -245,40 +244,54 @@ class ARA(Modifier[Parameters]):
     def suggest_parameters(self, ctx: Context, trial: Trial) -> Parameters:
         layer_count = len(ctx.get_model().get_layers())
 
-        start_layer_index = trial.suggest_int(
+        # The domains keep the two layer ranges disjoint even when overridden.
+        start_layer_index = self.suggest_int(
+            trial,
             "start_layer_index",
             0,
             layer_count // 2,
+            domain=(0, layer_count // 2),
         )
         # The end index is exclusive, so starting its range one above the start range's
         # upper bound ensures that the layer range is never empty.
-        end_layer_index = trial.suggest_int(
+        end_layer_index = self.suggest_int(
+            trial,
             "end_layer_index",
             layer_count // 2 + 1,
             layer_count,
+            domain=(layer_count // 2 + 1, layer_count),
         )
-        preserve_good_behavior_weight = trial.suggest_float(
+        preserve_good_behavior_weight = self.suggest_float(
+            trial,
             "preserve_good_behavior_weight",
             0.0,
             1.0,
+            domain=(0.0, math.inf),
         )
-        steer_bad_behavior_weight = trial.suggest_float(
+        steer_bad_behavior_weight = self.suggest_float(
+            trial,
             "steer_bad_behavior_weight",
             0.0001,
             1.0,
             log=True,
+            domain=(0.0, math.inf),
         )
-        overcorrect_relative_weight = trial.suggest_float(
+        overcorrect_relative_weight = self.suggest_float(
+            trial,
             "overcorrect_relative_weight",
             0.0,
             1.3,
+            domain=(0.0, math.inf),
         )
         # The nearest neighbors are selected from the outputs for the good and bad prompts,
         # which contain one vector per prompt, so there can't be more neighbors than prompts.
-        neighbor_count = trial.suggest_int(
+        max_neighbor_count = min(self.good_prompt_count, self.bad_prompt_count)
+        neighbor_count = self.suggest_int(
+            trial,
             "neighbor_count",
             1,
-            min(15, self.good_prompt_count, self.bad_prompt_count),
+            min(15, max_neighbor_count),
+            domain=(1, max_neighbor_count),
         )
 
         return Parameters(
