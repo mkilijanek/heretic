@@ -587,6 +587,20 @@ class Settings(BaseSettings):
         )
     )
 
+    verify_export: bool = Field(
+        default=False,
+        description=(
+            "Whether to check that a merged export loads back completely. The saved "
+            "model is reloaded on the meta device, which reads no weight data, and "
+            "the export fails if any tensor is missing, unexpected or has a different "
+            "shape, e.g. because a weight conversion was not reversed on saving. "
+            "Before an upload, the model is first saved to a temporary directory "
+            "(which needs as much free disk space as the model) and checked there, "
+            "so that a broken model is never published. Tensor values are not "
+            "compared, and LoRA adapter exports are not checked."
+        ),
+    )
+
     merged_trial_evaluation: bool = Field(
         default=False,
         description=(
