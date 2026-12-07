@@ -383,6 +383,13 @@ class Model:
         # conflicts with the configured quantization.
         self._fp8_dequantization_config()
 
+        if settings.merged_trial_evaluation and self._is_prequantized_bitsandbytes():
+            raise ValueError(
+                "merged_trial_evaluation cannot be used with a checkpoint that is "
+                "pre-quantized with bitsandbytes: merging into its weights "
+                "requantizes them, while the export is dequantized"
+            )
+
         print()
         print(f"Loading model [bold]{settings.model}[/]...")
 
@@ -789,6 +796,14 @@ class Model:
             'quantization = "bnb_4bit".'
         )
 
+    def _is_prequantized_bitsandbytes(self) -> bool:
+        """Whether the checkpoint itself stores bitsandbytes-quantized weights."""
+        quantization_config = self._checkpoint_quantization_config()
+        return (
+            quantization_config is not None
+            and quantization_config.get("quant_method") == "bitsandbytes"
+        )
+
     def _fp8_dequantization_config(self) -> FineGrainedFP8Config | None:
         """
         For a checkpoint with FP8 weights, a config that dequantizes them on load.
@@ -941,10 +956,17 @@ class Model:
 
         export_dtype = self.get_export_dtype()
 
+        # A checkpoint stored in bitsandbytes 4-bit or 8-bit loads quantized
+        # regardless of the quantization setting. Merging into those weights
+        # would requantize them, rounding away much of the change the trial was
+        # scored with, so they are dequantized and the export is dense: the
+        # evaluated model, quantization error of the original checkpoint included.
+        prequantized = self._is_prequantized_bitsandbytes()
+
         # A GGUF checkpoint was dequantized to dense Linear weights, so it
         # merges like any other full-precision model. bitsandbytes is not
         # applied on that path (Transformers rejects the combination).
-        if (
+        if prequantized or (
             self.settings.quantization == QuantizationMethod.BNB_4BIT
             and self.gguf_file is None
         ):
@@ -972,6 +994,18 @@ class Model:
                 else None,
                 **self.revision_kwargs,
             )
+
+            if prequantized:
+                print(
+                    "* Dequantizing the pre-quantized checkpoint; the model is "
+                    f"exported with dense {export_dtype} weights..."
+                )
+                base_model = base_model.dequantize().to(export_dtype)
+                # Transformers < 5.24 keeps the loader's 4-bit deserialization
+                # step, which save_pretrained() can't reverse. Newer versions
+                # drop it in dequantize() the same way.
+                if hasattr(base_model, "_weight_conversions"):
+                    del base_model._weight_conversions
 
             # Apply LoRA adapters to the CPU model
             print("* Applying LoRA adapters...")
