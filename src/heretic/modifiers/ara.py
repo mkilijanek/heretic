@@ -22,6 +22,7 @@ from torch.optim import LBFGS
 
 from heretic.config import DatasetSpecification, SingleDatasetSpecification
 from heretic.modifier import Context, Modifier, ParameterRangeSettings, Serializable
+from heretic.streaming import LayerStream
 from heretic.utils import format_dataset_specification, print
 
 
@@ -144,6 +145,20 @@ class Settings(ParameterRangeSettings):
         ),
     )
 
+    streaming: bool = Field(
+        default=False,
+        description=(
+            "Whether to recompute each module's inputs and outputs after the edits to "
+            "the modules before it, instead of using those of the unmodified model. "
+            "Without this, a module is fitted to inputs that the edits to earlier "
+            "modules have already changed. Each trial then replays the decoder layers "
+            "one at a time over the good and bad prompts, which takes about one more "
+            "forward pass per layer edited, and keeps the hidden states of one layer "
+            "boundary (for all positions) on the CPU. Not supported for looped models, "
+            "models with several residual streams, or token-routed expert modules."
+        ),
+    )
+
     print_loss: bool = Field(
         default=False,
         description="Whether to print the loss value for each L-BFGS optimization step.",
@@ -252,13 +267,29 @@ class ARA(Modifier[Parameters]):
         self.good_prompt_count = len(good_prompts)
         self.bad_prompt_count = len(bad_prompts)
 
-        print()
-        print("Obtaining module I/O for good prompts...")
-        self.good_module_io = model.get_module_io_batched(good_prompts)
+        if self.settings.streaming:
+            self.good_prompts = good_prompts
+            self.bad_prompts = bad_prompts
 
-        print()
-        print("Obtaining module I/O for bad prompts...")
-        self.bad_module_io = model.get_module_io_batched(bad_prompts)
+            # Replay all layers once for one prompt, so that unsupported models
+            # fail here rather than in the first trial.
+            print()
+            print("Checking that the model supports streaming...")
+            stream = LayerStream(model, [good_prompts[:1]])
+            for layer_index in range(len(model.get_layers())):
+                for modules in model.get_layer_modules(layer_index).values():
+                    for module in modules:
+                        stream.collect(module)
+                stream.advance()
+            print("* Supported")
+        else:
+            print()
+            print("Obtaining module I/O for good prompts...")
+            self.good_module_io = model.get_module_io_batched(good_prompts)
+
+            print()
+            print("Obtaining module I/O for bad prompts...")
+            self.bad_module_io = model.get_module_io_batched(bad_prompts)
 
         # LoRA B matrices are initialized to zero by default in PEFT,
         # so we don't need to do anything manually.
@@ -337,12 +368,35 @@ class ARA(Modifier[Parameters]):
         # Generating on the CPU keeps A independent of the device and the global RNG state.
         generator = torch.Generator().manual_seed(cast(int, self.heretic_settings.seed))
 
+        stream = None
+        if self.settings.streaming:
+            stream = LayerStream(model, [self.good_prompts, self.bad_prompts])
+            # The layers before the edited range are unchanged.
+            for _ in range(parameters.start_layer_index):
+                stream.advance()
+
         for layer_index in range(
             parameters.start_layer_index,
             parameters.end_layer_index,
         ):
             for component, modules in model.get_layer_modules(layer_index).items():
                 for module_index, module in enumerate(modules):
+                    if stream is None:
+                        good_input, good_output = self.good_module_io[layer_index][
+                            component
+                        ][module_index]
+                        bad_input, bad_output = self.bad_module_io[layer_index][
+                            component
+                        ][module_index]
+                    else:
+                        # The module's own adapter is still zero here, so these are
+                        # the unmodified module's outputs for the current inputs.
+                        inputs, outputs = stream.collect(module)
+                        good_input = inputs[: self.good_prompt_count]
+                        good_output = outputs[: self.good_prompt_count]
+                        bad_input = inputs[self.good_prompt_count :]
+                        bad_output = outputs[self.good_prompt_count :]
+
                     # Cast to Linear to access weights and LoRA adapters.
                     module = cast(Linear, module)
 
@@ -382,13 +436,6 @@ class ARA(Modifier[Parameters]):
                         lora_A.copy_(initial_A)
 
                     # Move I/O tensors to the device of the adapter weights.
-                    good_input, good_output = self.good_module_io[layer_index][
-                        component
-                    ][module_index]
-                    bad_input, bad_output = self.bad_module_io[layer_index][component][
-                        module_index
-                    ]
-
                     good_input = good_input.float().to(lora_A.device)
                     good_output = good_output.float().to(lora_A.device)
                     bad_input = bad_input.float().to(lora_A.device)
@@ -510,6 +557,13 @@ class ARA(Modifier[Parameters]):
                     if basis is not None:
                         with torch.no_grad():
                             lora_A.copy_(coefficients @ basis.T)
+
+                    if stream is not None:
+                        # The next collect() runs this module with its new adapter.
+                        model.clear_adapter_caches()
+
+            if stream is not None:
+                stream.advance()
 
         # Cached DoRA weight norms (with apply_row_normalization) are stale now.
         model.clear_adapter_caches()
