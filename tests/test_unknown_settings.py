@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 from heretic.config import DatasetSpecification, Settings
 from heretic.modifiers.abliteration import Abliteration
 from heretic.modifiers.ara import ARA
+from heretic.modifiers.router_bias import RouterBias
 from heretic.plugin import PLUGIN_TABLE_NAMESPACES, unknown_setting_keys
 from heretic.scorers.benchmark_score import BenchmarkScore
 from heretic.scorers.bert_classifier import BERTClassifier
@@ -35,6 +36,7 @@ PLUGINS = {
         KeywordRate,
         KLDivergence,
         ResponseLength,
+        RouterBias,
     ]
 }
 

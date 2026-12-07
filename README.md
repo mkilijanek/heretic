@@ -157,7 +157,7 @@ Heretic combines a pluggable modifier (interface in
 powered by [Optuna](https://optuna.org/). The optimizer finds a set of parameters that,
 when passed to the modifier, minimize or maximize a set of configurable scores on the resulting model ([see above](#controlling-what-heretic-does-using-scorer-plugins)).
 
-Heretic ships with two modifiers:
+Heretic ships with three modifiers:
 
 * **Arbitrary-Rank Ablation (ARA)**[^4]: This is the default modifier, and was
   specifically developed for use in Heretic. You can find an overview of how ARA
@@ -168,6 +168,13 @@ Heretic ships with two modifiers:
   suppression. Heretic's implementation uses a flexible ablation weight kernel over
   the layers, and supports both projected abliteration[^6] and norm preservation (MPOA)[^7].
   The complete code is in [`abliteration.py`](/src/heretic/modifiers/abliteration.py).
+
+* **Router bias** (experimental, opt-in): For MoE models whose routers have a
+  selection bias (`e_score_correction_bias`: DeepSeek-V3, Kimi K2, GLM-4.5 and
+  others), shifts routing away from the experts that are selected more often on
+  bad prompts than on good ones. No weights are changed. Enable it with
+  `modifiers = [{ plugin = "heretic.modifiers.router_bias.RouterBias" }]`.
+  The code is in [`router_bias.py`](/src/heretic/modifiers/router_bias.py).
 
 [^4]: *Weidmann 2026.* A preprint explaining the technique will be available soon.
 [^5]: *[Arditi et al. 2024](https://arxiv.org/abs/2406.11717)*

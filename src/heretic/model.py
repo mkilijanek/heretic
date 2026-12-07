@@ -1017,6 +1017,15 @@ class Model:
                 if name in adapter_state:
                     param.data = adapter_state[name].to(param.device)
 
+            # Modifiers can also change saved buffers (e.g. RouterBias changes the
+            # routers' selection biases); bitsandbytes doesn't quantize buffers.
+            saved = peft_model.state_dict()
+            with torch.no_grad():
+                for name, buffer in self.model.named_buffers():
+                    target = saved.get(name)
+                    if target is not None and target.shape == buffer.shape:
+                        target.copy_(buffer)
+
             # Merge and unload
             print("* Merging LoRA adapters into base model...")
             merged_model = peft_model.merge_and_unload()
