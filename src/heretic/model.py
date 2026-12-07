@@ -485,6 +485,9 @@ class Model:
 
                 formatted = format_exception(error)
                 failure_class = classify_dtype_load_error(error)
+                # Another dtype can't change the checkpoint's quantization format.
+                if self._prequantized_checkpoint_hint() is not None:
+                    failure_class = "non-retryable"
                 failures.append((dtype, failure_class, formatted))
                 if "\n" in formatted:
                     print(f"* [red]Failed:\n{formatted}[/]")
@@ -517,6 +520,9 @@ class Model:
                 for dtype, failure_class, reason in failures
             )
             message = "Failed to load model with all configured dtypes:\n" + details
+            prequantized_hint = self._prequantized_checkpoint_hint()
+            if prequantized_hint is not None:
+                hints.append(prequantized_hint)
             if hints:
                 message += "\n" + "\n".join(hints)
             raise Exception(message)
@@ -743,6 +749,46 @@ class Model:
             kwargs["quantization_config"] = quantization_config
         return kwargs
 
+    def _quantized_module_suffix(self) -> str:
+        hint = self._prequantized_checkpoint_hint()
+        return "" if hint is None else f". {hint}"
+
+    def _checkpoint_quantization_config(self) -> dict[str, Any] | None:
+        """The ``quantization_config`` of a pre-quantized checkpoint, if any."""
+        if getattr(self, "gguf_file", None) is not None:
+            return None
+        try:
+            configs = PretrainedConfig.get_config_dict(
+                self.pretrained_model_id, **self.revision_kwargs
+            )
+        except Exception:
+            return None
+
+        quantization_config = configs[0].get("quantization_config")
+        return quantization_config if isinstance(quantization_config, dict) else None
+
+    def _prequantized_checkpoint_hint(self) -> str | None:
+        """
+        Advice for a checkpoint whose quantization format Heretic doesn't handle.
+
+        Heretic modifies dense weight matrices. FP8 checkpoints are dequantized
+        on load, bitsandbytes is Heretic's own quantization, and MXFP4 (gpt-oss)
+        only quantizes fused expert weights, which are not modified.
+        """
+        quantization_config = self._checkpoint_quantization_config()
+        if quantization_config is None:
+            return None
+        quant_method = quantization_config.get("quant_method")
+        if quant_method in ("fp8", "bitsandbytes", "mxfp4"):
+            return None
+        return (
+            f"The checkpoint is pre-quantized (quant_method: {quant_method!r}). "
+            "Heretic modifies dense weight matrices and cannot edit weights "
+            "stored in this format. Use the unquantized (e.g. BF16) model the "
+            "checkpoint was made from; to reduce memory, set "
+            'quantization = "bnb_4bit".'
+        )
+
     def _fp8_dequantization_config(self) -> FineGrainedFP8Config | None:
         """
         For a checkpoint with FP8 weights, a config that dequantizes them on load.
@@ -752,16 +798,9 @@ class Model:
         so they could neither be modified nor merged and exported correctly.
         Dequantized, they are ordinary dense Linear weights, like a GGUF load.
         """
-        try:
-            configs = PretrainedConfig.get_config_dict(
-                self.pretrained_model_id, **self.revision_kwargs
-            )
-        except Exception:
-            return None
-
-        quantization_config = configs[0].get("quantization_config")
+        quantization_config = self._checkpoint_quantization_config()
         if (
-            not isinstance(quantization_config, dict)
+            quantization_config is None
             or quantization_config.get("quant_method") != "fp8"
         ):
             return None
@@ -1100,8 +1139,21 @@ class Model:
                 weight = getattr(getattr(module, "base_layer", None), "weight", None)
             if not isinstance(weight, Tensor) or weight.ndim != 2:
                 raise ValueError(
-                    f"Module {name!r} in layer {layer_index} "
-                    "must have a 2D weight matrix"
+                    f"Module {name!r} ({type(module).__name__}) in layer "
+                    f"{layer_index} must have a 2D weight matrix"
+                    + self._quantized_module_suffix()
+                )
+            # Packed or low-precision quantized weights (e.g. int8, FP8) can't be
+            # modified as they are, and casting them to float32 would silently
+            # yield meaningless values. bitsandbytes 4-bit weights carry the
+            # quant_state the modifiers dequantize them with.
+            if getattr(weight, "quant_state", None) is None and (
+                not weight.is_floating_point() or weight.element_size() < 2
+            ):
+                raise ValueError(
+                    f"Module {name!r} ({type(module).__name__}) in layer "
+                    f"{layer_index} has quantized {weight.dtype} weights, "
+                    "which cannot be modified" + self._quantized_module_suffix()
                 )
 
             # The built-in targets are trusted (and models can have unusual

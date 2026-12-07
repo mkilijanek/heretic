@@ -141,6 +141,36 @@ class DtypeFallbackTests(unittest.TestCase):
         model_class.from_pretrained.assert_called_once()
         empty_cache.assert_called_once()
 
+    def test_stops_and_explains_for_unsupported_prequantized_checkpoint(
+        self,
+    ) -> None:
+        tokenizer = SimpleNamespace(pad_token="pad", eos_token="eos")
+        model_class = Mock()
+        model_class.from_pretrained.side_effect = ValueError(
+            "Loading pre-quantized NVFP4 checkpoints is not supported yet."
+        )
+        config = {"quantization_config": {"quant_method": "nvfp4"}}
+
+        with (
+            patch(
+                "heretic.model.AutoTokenizer.from_pretrained", return_value=tokenizer
+            ),
+            patch("heretic.model.get_model_class", return_value=model_class),
+            patch("heretic.model.empty_cache"),
+            patch(
+                "heretic.model.PretrainedConfig.get_config_dict",
+                return_value=(config, {}),
+            ),
+        ):
+            with self.assertRaisesRegex(
+                Exception,
+                r"(?s)auto \[non-retryable\].*quant_method: 'nvfp4'.*unquantized",
+            ):
+                Model(cast(Settings, make_settings(["auto", "float16"])))
+
+        # Another dtype can't change the checkpoint's format.
+        model_class.from_pretrained.assert_called_once()
+
     def test_retries_after_retryable_error(self) -> None:
         tokenizer = SimpleNamespace(pad_token="pad", eos_token="eos")
         model_class = Mock()
