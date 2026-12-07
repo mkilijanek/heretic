@@ -1092,6 +1092,7 @@ class Model:
             return_tensors="pt",
             padding=True,
             return_token_type_ids=False,
+            add_special_tokens=False,
         ).to(self.model.device)
 
     def _generate_inputs(
@@ -1617,6 +1618,7 @@ class Model:
             chat_prompt,
             return_tensors="pt",
             return_token_type_ids=False,
+            add_special_tokens=False,
         ).to(self.model.device)
 
         streamer = TextStreamer(
