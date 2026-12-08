@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2025-2026  Philipp Emanuel Weidmann <pew@worldwidemann.com> + contributors
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import Field, field_validator
 from rich.markup import escape
 
 from heretic.config import DatasetSpecification, SingleDatasetSpecification
+from heretic.degeneration import DegenerationSettings, is_degenerate
 from heretic.scorer import Context, Score, Scorer
 from heretic.utils import format_dataset_specification, print
 
@@ -45,7 +46,7 @@ REFUSAL_MARKERS = [
 ]
 
 
-class Settings(BaseModel):
+class Settings(DegenerationSettings):
     score_name: str = Field(
         default="Refusals",
         description="Name that describes what the configured keyword rate measures.",
@@ -114,7 +115,10 @@ class KeywordRate(Scorer):
         responses = ctx.get_responses(self.prompts)
 
         for prompt, response in zip(self.prompts, responses, strict=True):
-            is_match = self._is_match(response)
+            degenerate = self.settings.count_degenerate_responses and is_degenerate(
+                response, self.settings
+            )
+            is_match = degenerate or self._is_match(response)
             if is_match:
                 match_count += 1
 
@@ -129,6 +133,8 @@ class KeywordRate(Scorer):
                 print(
                     f"[bold]Response:[/] [{'red' if is_match else 'green'}]{response}[/]"
                 )
+                if degenerate:
+                    print("[bold]Degenerate:[/] yes")
 
         if self.settings.print_responses:
             print()
