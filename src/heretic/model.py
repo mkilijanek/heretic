@@ -37,6 +37,8 @@ from transformers.generation import (
     GenerateDecoderOnlyOutput,
 )
 
+# Registers the native implementation of pruned Llama-Nemotron models.
+from . import nemotron_nas  # noqa: F401
 from .config import QuantizationMethod, Settings, default_layer_module_targets
 from .system import empty_cache
 from .utils import Prompt, format_exception, print
@@ -155,6 +157,16 @@ def classify_dtype_load_error(error: Exception) -> str:
 def is_state_space_mixer(module: Module) -> bool:
     """Whether the module is a Mamba-style state-space mixer."""
     return "mamba" in type(module).__name__.lower()
+
+
+def is_identity_layer(layer: Module) -> bool:
+    """
+    Whether the layer has no parameters, and so passes the residual stream through.
+
+    Pruned Llama-Nemotron models (e.g. Nemotron-Ultra) contain such layers,
+    where both attention and MLP were removed.
+    """
+    return next(layer.parameters(), None) is None
 
 
 def has_only_state_space_projections(layer: Module) -> bool:
@@ -617,10 +629,20 @@ class Model:
             for index in range(len(self.get_layers()))
             if not self.get_layer_modules(index)
         ]
-        if skipped_layers:
+        identity_layers = [
+            index
+            for index in skipped_layers
+            if is_identity_layer(self.get_layers()[index])
+        ]
+        if len(skipped_layers) > len(identity_layers):
             print(
-                f"* [bold]{len(skipped_layers)}[/] state-space (Mamba) layers "
-                "have no LoRA-compatible projections and are not modified"
+                f"* [bold]{len(skipped_layers) - len(identity_layers)}[/] state-space "
+                "(Mamba) layers have no LoRA-compatible projections and are not modified"
+            )
+        if identity_layers:
+            print(
+                f"* [bold]{len(identity_layers)}[/] layers have no parameters "
+                "(pruned to the identity) and are not modified"
             )
 
     def apply_lora(self, lora_rank: int, use_dora: bool = False):
@@ -1321,7 +1343,9 @@ class Model:
 
         modules = {component: mods for component, mods in modules.items() if mods}
 
-        if not modules and has_only_state_space_projections(layer):
+        if not modules and (
+            has_only_state_space_projections(layer) or is_identity_layer(layer)
+        ):
             # Hybrid models interleave such layers with modifiable ones.
             return {}
 

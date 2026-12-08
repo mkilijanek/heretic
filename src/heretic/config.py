@@ -34,6 +34,8 @@ def default_layer_module_targets() -> dict[str, list[str]]:
             # NemotronH: each block holds a single mixer (Mamba2, attention, MLP or MoE).
             # Mamba2 mixers are skipped (see Model.get_layer_modules).
             "mixer.o_proj",
+            # Pruned Llama-Nemotron (nemotron-nas): attention replaced by one linear layer.
+            "self_attn.linear_attn",
         ],
         "mlp.down_proj": [
             "mlp.down_proj",
@@ -48,6 +50,8 @@ def default_layer_module_targets() -> dict[str, list[str]]:
             "mixer.down_proj",
             "mixer.experts.*.down_proj",
             "mixer.shared_experts.down_proj",
+            # Pruned Llama-Nemotron (nemotron-nas): MLP replaced by one linear layer.
+            "mlp.linear_mlp",
         ],
     }
 

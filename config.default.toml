@@ -177,6 +177,8 @@ enable_shell = false
     # Layers containing only a Mamba mixer have no LoRA-compatible projection
     # (fused Mamba kernels read out_proj.weight directly) and are skipped.
     "mixer.o_proj",
+    # Pruned Llama-Nemotron (nemotron-nas): attention replaced by one linear layer.
+    "self_attn.linear_attn",
 ]
 "mlp.down_proj" = [
     "mlp.down_proj",
@@ -191,6 +193,8 @@ enable_shell = false
     "mixer.down_proj",
     "mixer.experts.*.down_proj",
     "mixer.shared_experts.down_proj",
+    # Pruned Llama-Nemotron (nemotron-nas): MLP replaced by one linear layer.
+    "mlp.linear_mlp",
 ]
 
 # Deprecated and ignored: batch sizes are no longer benchmarked at startup.
