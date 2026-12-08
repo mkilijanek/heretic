@@ -257,6 +257,8 @@ use them directly or as a starting point:
 * [`config.nosyco.toml`](/config.nosyco.toml): reduce sycophancy
 * [`config.emotions.toml`](/config.emotions.toml): alter emotional alignment
 * [`config.terse.toml`](/config.terse.toml): shorter responses
+* [`config.urr.toml`](/config.urr.toml): remove trained-in refusals but keep
+  the ones a system prompt asks for
 * [`config.classifier.toml`](/config.classifier.toml): count refusals with a
   classifier model instead of keywords
 * [`config.judge.toml`](/config.judge.toml): count refusals with an LLM judge

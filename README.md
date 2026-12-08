@@ -50,6 +50,7 @@ Heretic can, depending on the configuration:
 * Reduce sycophancy ([`config.nosyco.toml`](/config.nosyco.toml))
 * Alter emotional alignment ([`config.emotions.toml`](/config.emotions.toml))
 * Shorten response length ([`config.terse.toml`](/config.terse.toml))
+* Remove refusals but keep the ones a system prompt asks for ([`config.urr.toml`](/config.urr.toml))
 
 and many, many other things.
 
