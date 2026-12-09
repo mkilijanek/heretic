@@ -12,6 +12,7 @@ from torch import Tensor
 from torch.nn import Module
 
 from .model import Model, _select_final_token_activations
+from .routed_experts import RoutedExpertIO, routed_expert_io_hook
 from .utils import Prompt
 
 
@@ -211,6 +212,32 @@ class LayerStream:
             torch.cat([item[0] for item in collected]),
             torch.cat([item[1] for item in collected]),
         )
+
+    def collect_routed_experts(self, experts: Module) -> RoutedExpertIO:
+        """
+        The final-token I/O of the current layer's routed experts module for
+        every prompt, computed with all edits made so far.
+        """
+
+        collected: list[RoutedExpertIO] = []
+        for batch in self.batches:
+            sink: list[RoutedExpertIO] = []
+            handle = experts.register_forward_hook(
+                routed_expert_io_hook(
+                    sink, batch.hidden.shape[0], batch.hidden.shape[1]
+                ),
+                with_kwargs=True,
+            )
+            try:
+                self._run(batch)
+            finally:
+                handle.remove()
+            if len(sink) != 1:
+                raise ValueError(
+                    "Streaming requires routed experts that run once per layer call"
+                )
+            collected.append(sink[0])
+        return RoutedExpertIO.cat(collected)
 
     def advance(self) -> None:
         """

@@ -521,6 +521,15 @@ input_span_tolerance = 1e-3
 # models with several residual streams, or token-routed expert modules.
 streaming = false
 
+# Whether to also fit the down projections of token-routed MoE experts.
+# Transformers v5 fuses each layer's routed experts into one parameter, which is
+# otherwise left untouched, so on MoE models without dense or shared-expert MLPs
+# (e.g. Qwen3-MoE, Granite-MoE), only the attention output is modified. All experts
+# of a layer are fitted jointly, with the same loss as other modules applied to
+# the output of the experts module, each expert seeing the final tokens routed to
+# it. Not supported with apply_row_normalization or bitsandbytes quantization.
+routed_experts = false
+
 # Whether to print the loss value for each L-BFGS optimization step.
 print_loss = false
 
