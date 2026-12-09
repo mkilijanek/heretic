@@ -574,6 +574,14 @@ exclude_massive_activations = false
 # least this rank.
 max_direction_count = 1
 
+# Whether to also ablate the refusal direction from the down projections of
+# token-routed MoE experts (each expert separately), as a separate component
+# "mlp.experts.down_proj" with its own weight distribution. Transformers v5 fuses
+# each layer's routed experts into one parameter, which is otherwise left untouched,
+# so on MoE models without dense or shared-expert MLPs (e.g. Qwen3-MoE, Granite-MoE),
+# only the attention output is modified. Not supported with bitsandbytes quantization.
+routed_experts = false
+
 # The side length of the square self-organizing map used when
 # max_direction_count is greater than 1 (4 gives 16 neurons, as in the
 # paper). It needs at least max_direction_count - 1 neurons.

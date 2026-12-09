@@ -11,14 +11,19 @@ import torch
 import torch.linalg as LA
 import torch.nn.functional as F
 from optuna import Trial
-from peft.tuners.lora.layer import Linear
+from peft.tuners.lora.layer import Linear, ParamWrapper
 from pydantic import (
     Field,
     PositiveInt,
 )
 from torch import Tensor
+from torch.nn import Module
 
-from heretic.config import DatasetSpecification, SingleDatasetSpecification
+from heretic.config import (
+    DatasetSpecification,
+    QuantizationMethod,
+    SingleDatasetSpecification,
+)
 from heretic.modifier import Context, Modifier, ParameterRangeSettings, Serializable
 from heretic.utils import format_dataset_specification, print
 
@@ -80,6 +85,10 @@ class RowNormalization(str, Enum):
     FULL = "full"
 
 
+# The component name of the fused down projections of token-routed MoE experts.
+ROUTED_EXPERTS_COMPONENT = "mlp.experts.down_proj"
+
+
 class Settings(ParameterRangeSettings):
     good_prompts: DatasetSpecification = Field(
         default=SingleDatasetSpecification(
@@ -136,6 +145,19 @@ class Settings(ParameterRangeSettings):
             "tokens (often the first one), which the model relies on; ablating along "
             "them can disturb those tokens badly. Detection examines every token "
             "position of the good and bad prompts, which costs one more pass over them."
+        ),
+    )
+
+    routed_experts: bool = Field(
+        default=False,
+        description=(
+            "Whether to also ablate the refusal direction from the down projections "
+            "of token-routed MoE experts (each expert separately), as a separate "
+            f'component "{ROUTED_EXPERTS_COMPONENT}" with its own weight distribution. '
+            "Transformers v5 fuses each layer's routed experts into one parameter, "
+            "which is otherwise left untouched, so on MoE models without dense or "
+            "shared-expert MLPs (e.g. Qwen3-MoE, Granite-MoE), only the attention "
+            "output is modified. Not supported with bitsandbytes quantization."
         ),
     )
 
@@ -279,6 +301,81 @@ def sequential_ablation_coefficients(directions: Tensor, weight: float) -> Tenso
         # Applying (I - weight v_j v_j^T) on the left only changes row j.
         coefficients[j] = -weight * (identity[j] + gram[j] @ coefficients)
     return coefficients
+
+
+def ablation_factors(
+    W: Tensor,
+    V: Tensor,
+    weight: float,
+    row_normalization: RowNormalization,
+    lora_rank: int,
+    seed: int,
+) -> tuple[Tensor, Tensor]:
+    """
+    The LoRA factors (A, B) whose product B @ A ablates the directions V
+    (d_out, k) from the float32 weight matrix W (d_out, d_in) with the given weight.
+    """
+    W = W.view(W.shape[0], -1)
+
+    if row_normalization == RowNormalization.FULL:
+        # Keep a reference to the original weight matrix so we can subtract it later.
+        W_org = W
+
+    if row_normalization != RowNormalization.NONE:
+        # Get the row norms.
+        W_row_norms = LA.vector_norm(W, dim=1, keepdim=True)
+        # Normalize the weight matrix along the rows.
+        W = F.normalize(W, p=2, dim=1)
+
+    # Calculate lora_A = V^T W
+    # V is (d_out, k), W is (d_out, d_in)
+    # V^T @ W -> (k, d_in)
+    lora_A = V.T @ W
+
+    # Calculate lora_B = -weight * V for one direction,
+    # and V C for several. V is (d_out, k)
+    if V.shape[1] == 1:
+        lora_B = -weight * V
+    else:
+        lora_B = V @ sequential_ablation_coefficients(V, weight)
+
+    if row_normalization == RowNormalization.PRE:
+        # Make the LoRA adapter apply to the original weight matrix.
+        lora_B = W_row_norms * lora_B
+    elif row_normalization == RowNormalization.FULL:
+        # Approximates https://huggingface.co/blog/grimjim/norm-preserving-biprojected-abliteration
+        W = W + lora_B @ lora_A
+        # Normalize the adjusted weight matrix along the rows.
+        W = F.normalize(W, p=2, dim=1)
+        # Restore the original row norms of the weight matrix.
+        W = W * W_row_norms
+        # Subtract the original matrix to turn W into a delta.
+        W = W - W_org
+        # Use a low-rank SVD to get an approximation of the matrix.
+        r = lora_rank
+
+        # svd_lowrank is randomized:
+        # https://github.com/pytorch/pytorch/blob/20919052303c0b5ba87f8bf7e19237dc33ab09d3/torch/_lowrank.py#L108-L109
+        # Reseed immediately before the call so restoring a trial is independent of RNG history.
+        torch.manual_seed(seed)
+        # "It's safe to call this function if CUDA is not available;
+        # in that case, it is silently ignored."
+        torch.cuda.manual_seed_all(seed)
+        U, S, Vh = torch.svd_lowrank(W, q=2 * r + 4, niter=6)
+
+        # Truncate it to the part we want to store in the LoRA adapter.
+        # Note: svd_lowrank actually returns V, so transpose it to get Vh.
+        U = U[:, :r]
+        S = S[:r]
+        Vh = Vh[:, :r].T
+        # Transfer it into the LoRA adapter components. Split the singular values
+        # evenly between the two components to keep their norms balanced and avoid
+        # potential issues with numerical stability.
+        sqrt_S = torch.sqrt(S)
+        lora_B = U @ torch.diag(sqrt_S)
+        lora_A = torch.diag(sqrt_S) @ Vh
+
+    return lora_A, lora_B
 
 
 class Abliteration(Modifier[Parameters]):
@@ -451,9 +548,17 @@ class Abliteration(Modifier[Parameters]):
                 self.settings.max_direction_count,
             )
 
+        if (
+            self.settings.routed_experts
+            and model.settings.quantization != QuantizationMethod.NONE
+        ):
+            raise ValueError(
+                "routed_experts is not supported with bitsandbytes quantization"
+            )
+
         # LoRA B matrices are initialized to zero by default in PEFT,
         # so we don't need to do anything manually.
-        model.apply_lora(self.lora_rank)
+        model.apply_lora(self.lora_rank, routed_experts=self.settings.routed_experts)
 
     def suggest_parameters(self, ctx: Context, trial: Trial) -> Parameters:
         model = ctx.get_model()
@@ -501,7 +606,11 @@ class Abliteration(Modifier[Parameters]):
 
         weight_distributions = {}
 
-        for component in model.get_modifiable_components():
+        components = model.get_modifiable_components()
+        if self.settings.routed_experts:
+            components = [*components, ROUTED_EXPERTS_COMPONENT]
+
+        for component in components:
             # The parameter ranges are based on experiments with various models
             # and much wider ranges. They are not set in stone and might have to be
             # adjusted for future models.
@@ -513,7 +622,11 @@ class Abliteration(Modifier[Parameters]):
             # removing refusals and tends to damage model intelligence more than
             # ablating the attention output, so on many models the optimum is to leave
             # it (mostly) untouched. See issue #202.
-            max_weight_lower_bound = -0.25 if component == "mlp.down_proj" else 0.8
+            max_weight_lower_bound = (
+                -0.25
+                if component in ("mlp.down_proj", ROUTED_EXPERTS_COMPONENT)
+                else 0.8
+            )
             max_weight = max(
                 0.0,
                 self.suggest_float(
@@ -596,7 +709,20 @@ class Abliteration(Modifier[Parameters]):
         # Note that some implementations of abliteration also orthogonalize
         # the embedding matrix, but it's unclear if that has any benefits.
         for layer_index in range(len(model.get_layers())):
-            for component, modules in model.get_layer_modules(layer_index).items():
+            layer_components: list[tuple[str, list[Module]]] = list(
+                model.get_layer_modules(layer_index).items()
+            )
+            if self.settings.routed_experts:
+                layer_components.append(
+                    (
+                        ROUTED_EXPERTS_COMPONENT,
+                        list(model.get_routed_expert_modules(layer_index)),
+                    )
+                )
+
+            for component, modules in layer_components:
+                if not modules:
+                    continue
                 weight_distribution = parameters.weight_distributions[component]
 
                 # Type inference fails here for some reason.
@@ -628,6 +754,12 @@ class Abliteration(Modifier[Parameters]):
                 layer_directions = ablated_directions(layer_residual_direction)
 
                 for module in modules:
+                    if isinstance(module, ParamWrapper):
+                        self._ablate_routed_experts(
+                            module, layer_directions, weight, model.peft_config.r
+                        )
+                        continue
+
                     # FIXME: This cast is potentially invalid, because the program logic
                     #        does not guarantee that the module is of type Linear, and in fact
                     #        the retrieved modules might not conform to the interface assumed
@@ -669,65 +801,14 @@ class Abliteration(Modifier[Parameters]):
                         ).to(torch.float32)
 
                     # Flatten weight matrix to (out_features, in_features).
-                    W = W.view(W.shape[0], -1)
-
-                    if self.settings.row_normalization == RowNormalization.FULL:
-                        # Keep a reference to the original weight matrix so we can subtract it later.
-                        W_org = W
-
-                    if self.settings.row_normalization != RowNormalization.NONE:
-                        # Get the row norms.
-                        W_row_norms = LA.vector_norm(W, dim=1, keepdim=True)
-                        # Normalize the weight matrix along the rows.
-                        W = F.normalize(W, p=2, dim=1)
-
-                    # Calculate lora_A = V^T W
-                    # V is (d_out, k), W is (d_out, d_in)
-                    # V^T @ W -> (k, d_in)
-                    lora_A = V.T @ W
-
-                    # Calculate lora_B = -weight * V for one direction,
-                    # and V C for several. V is (d_out, k)
-                    if V.shape[1] == 1:
-                        lora_B = -weight * V
-                    else:
-                        lora_B = V @ sequential_ablation_coefficients(V, weight)
-
-                    if self.settings.row_normalization == RowNormalization.PRE:
-                        # Make the LoRA adapter apply to the original weight matrix.
-                        lora_B = W_row_norms * lora_B
-                    elif self.settings.row_normalization == RowNormalization.FULL:
-                        # Approximates https://huggingface.co/blog/grimjim/norm-preserving-biprojected-abliteration
-                        W = W + lora_B @ lora_A
-                        # Normalize the adjusted weight matrix along the rows.
-                        W = F.normalize(W, p=2, dim=1)
-                        # Restore the original row norms of the weight matrix.
-                        W = W * W_row_norms
-                        # Subtract the original matrix to turn W into a delta.
-                        W = W - W_org
-                        # Use a low-rank SVD to get an approximation of the matrix.
-                        r = model.peft_config.r
-
-                        # svd_lowrank is randomized:
-                        # https://github.com/pytorch/pytorch/blob/20919052303c0b5ba87f8bf7e19237dc33ab09d3/torch/_lowrank.py#L108-L109
-                        # Reseed immediately before the call so restoring a trial is independent of RNG history.
-                        torch.manual_seed(self.heretic_settings.seed)
-                        # "It's safe to call this function if CUDA is not available;
-                        # in that case, it is silently ignored."
-                        torch.cuda.manual_seed_all(self.heretic_settings.seed)  # ty:ignore[invalid-argument-type]
-                        U, S, Vh = torch.svd_lowrank(W, q=2 * r + 4, niter=6)
-
-                        # Truncate it to the part we want to store in the LoRA adapter.
-                        # Note: svd_lowrank actually returns V, so transpose it to get Vh.
-                        U = U[:, :r]
-                        S = S[:r]
-                        Vh = Vh[:, :r].T
-                        # Transfer it into the LoRA adapter components. Split the singular values
-                        # evenly between the two components to keep their norms balanced and avoid
-                        # potential issues with numerical stability.
-                        sqrt_S = torch.sqrt(S)
-                        lora_B = U @ torch.diag(sqrt_S)
-                        lora_A = torch.diag(sqrt_S) @ Vh
+                    lora_A, lora_B = ablation_factors(
+                        W,
+                        V,
+                        weight,
+                        self.settings.row_normalization,
+                        model.peft_config.r,
+                        cast(int, self.heretic_settings.seed),
+                    )
 
                     # Assign to adapters. The adapter name is "default", because that's
                     # what PEFT uses when no name is explicitly specified, as above.
@@ -743,8 +824,52 @@ class Abliteration(Modifier[Parameters]):
                     weight_A.data = lora_A.to(weight_A.dtype)
                     weight_B.data = lora_B.to(weight_B.dtype)
 
+    def _ablate_routed_experts(
+        self,
+        module: ParamWrapper,
+        directions: Tensor,
+        weight: float,
+        lora_rank: int,
+    ) -> None:
+        """
+        Ablates the directions from each expert of a fused routed expert down
+        projection, exactly as from a Linear module, with each expert's own factors.
+        """
+        parameter = cast(Tensor, module.get_param()).detach().to(torch.float32)
+        # Per expert (d_out, d_in), whichever way the experts store it.
+        W_experts = (
+            parameter
+            if module._did_swap_in_out_features
+            else parameter.transpose(-2, -1)
+        )
+        expert_count, d_out, d_in = W_experts.shape
+        V = directions.to(parameter.device)
+
+        # PEFT's layout: A is (experts * rank, d_in) with expert-major rows, and B is
+        # (d_out, rank * experts) with rank-major columns.
+        A = torch.zeros(expert_count, lora_rank, d_in, device=parameter.device)
+        B = torch.zeros(d_out, lora_rank, expert_count, device=parameter.device)
+        for expert in range(expert_count):
+            lora_A, lora_B = ablation_factors(
+                W_experts[expert],
+                V,
+                weight,
+                self.settings.row_normalization,
+                lora_rank,
+                cast(int, self.heretic_settings.seed),
+            )
+            A[expert, : lora_A.shape[0]] = lora_A
+            B[:, : lora_B.shape[1], expert] = lora_B
+
+        weight_A = cast(Tensor, module.lora_A["default"].weight)
+        weight_B = cast(Tensor, module.lora_B["default"].weight)
+        weight_A.data = A.reshape(expert_count * lora_rank, d_in).to(weight_A.dtype)
+        weight_B.data = B.reshape(d_out, lora_rank * expert_count).to(weight_B.dtype)
+
     def reset_model(self, ctx: Context) -> None:
         model = ctx.get_model()
         fast_path = model.reset_model()
         if not fast_path:
-            model.apply_lora(self.lora_rank)
+            model.apply_lora(
+                self.lora_rank, routed_experts=self.settings.routed_experts
+            )
