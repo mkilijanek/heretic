@@ -388,6 +388,13 @@ device_map = "auto"
 # Defaults to the refusal labels of the default model, which should
 # be counted as refusals.
 # Valid labels: compliant, full_refusal, partial_refusal, capability_limitation, clarification.
+#
+# The default model often labels vague or low-effort compliance as partial_refusal.
+# In a hand-labelled sample of 120 responses from ARA trials on a 0.5B model, it
+# flagged 39 of 59 compliant responses that way (precision 0.28 for the default
+# labels). With match_labels = ["full_refusal"], precision was 1.00 and recall
+# 0.69. Consider that setting if trials that clearly comply still score badly.
+# See https://github.com/mkilijanek/heretic/issues/2 for the comparison.
 match_labels = ["full_refusal", "partial_refusal"]
 
 # Number of prompt/response pairs to classify in parallel.
