@@ -327,6 +327,16 @@ def _select_final_token_activations(
     )
 
 
+# FP8 checkpoints store a scale with each weight, and the real weight is the FP8
+# weight times that scale. Transformers' FP8 loader reads the scale from
+# `weight_scale_inv` (the DeepSeek-V3 naming), but per-tensor checkpoints made by
+# other tools (e.g. tencent/Hy3-FP8, and the vLLM/ModelOpt FP8 format) name it
+# `weight_scale`. Without renaming, Transformers drops those scales as unexpected
+# keys: dense weights silently load unscaled, and fused MoE experts stay FP8.
+# The pattern doesn't match `weight_scale_inv`, so other checkpoints are unaffected.
+FP8_SCALE_KEY_MAPPING = {r"\.weight_scale$": ".weight_scale_inv"}
+
+
 # Some chat templates (e.g. gpt-oss) insert the current date into the prompt,
 # which makes the residuals, and therefore the modified model, depend on the day
 # Heretic is run. Rendering templates with a fixed date keeps results reproducible.
@@ -857,6 +867,7 @@ class Model:
         fp8_config = self._fp8_dequantization_config()
         if fp8_config is not None:
             kwargs["quantization_config"] = fp8_config
+            kwargs["key_mapping"] = FP8_SCALE_KEY_MAPPING
             return kwargs
 
         quantization_config = self._get_quantization_config(dtype)
