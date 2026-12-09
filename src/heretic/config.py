@@ -9,6 +9,7 @@ from pydantic import (
     BaseModel,
     Field,
     NonNegativeInt,
+    PositiveFloat,
     PositiveInt,
     field_validator,
 )
@@ -496,6 +497,45 @@ class Settings(BaseSettings):
     n_startup_trials: NonNegativeInt = Field(
         default=30,
         description="Number of trials that use random sampling for the purpose of exploration.",
+    )
+
+    sampler: Literal["tpe", "llm"] = Field(
+        default="tpe",
+        description=(
+            'How trial parameters are chosen after the startup trials: "tpe" '
+            "(Optuna's TPE sampler) or \"llm\" (a language model proposes each trial's "
+            "parameters from the results so far, see llm_sampler_model)."
+        ),
+    )
+
+    llm_sampler_model: str | None = Field(
+        default=None,
+        description=(
+            'Model name at an OpenAI-compatible chat endpoint, for sampler = "llm". '
+            "Only parameter names, ranges and objective values are sent to it."
+        ),
+        exclude=True,
+    )
+
+    llm_sampler_api_base_url: str | None = Field(
+        default=None,
+        description=(
+            "Base URL of the endpoint for the LLM sampler "
+            "(default: the OPENAI_BASE_URL environment variable)."
+        ),
+        exclude=True,
+    )
+
+    llm_sampler_api_key_env_var: str = Field(
+        default="OPENAI_API_KEY",
+        description="Environment variable holding the API key for the LLM sampler endpoint.",
+        exclude=True,
+    )
+
+    llm_sampler_timeout: PositiveFloat = Field(
+        default=600.0,
+        description="Timeout in seconds for each request to the LLM sampler endpoint.",
+        exclude=True,
     )
 
     seed: int | None = Field(

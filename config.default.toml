@@ -108,6 +108,27 @@ n_trials = 100
 # Number of trials that use random sampling for the purpose of exploration.
 n_startup_trials = 30
 
+# How trial parameters are chosen after the startup trials: "tpe" (Optuna's TPE
+# sampler) or "llm" (a language model proposes each trial's parameters from the
+# results so far). The LLM sampler sends only parameter names, ranges and
+# objective values to the endpoint, never prompts or responses. Parameters it
+# fails to propose validly are sampled by TPE. Runs with it aren't reproducible.
+sampler = "tpe"
+
+# Model name at an OpenAI-compatible chat endpoint, for sampler = "llm".
+# llm_sampler_model = "qwen2.5:7b"
+
+# Base URL of that endpoint (default: the OPENAI_BASE_URL environment variable),
+# e.g. "http://localhost:11434/v1" for Ollama.
+# llm_sampler_api_base_url = "http://localhost:11434/v1"
+
+# Environment variable holding the endpoint's API key. Endpoints without
+# authentication (e.g. Ollama) still need it set to any non-empty value.
+llm_sampler_api_key_env_var = "OPENAI_API_KEY"
+
+# Timeout in seconds for each request to the LLM sampler endpoint.
+llm_sampler_timeout = 600.0
+
 # Directory to save and load study progress to/from.
 study_checkpoint_dir = "checkpoints"
 

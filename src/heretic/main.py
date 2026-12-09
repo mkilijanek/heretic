@@ -72,7 +72,7 @@ from huggingface_hub import HfApi
 from lm_eval.models.huggingface import HFLM
 from optuna import Trial, TrialPruned
 from optuna.exceptions import ExperimentalWarning
-from optuna.samplers import TPESampler
+from optuna.samplers import BaseSampler, TPESampler
 from optuna.storages import JournalStorage
 from optuna.storages.journal import JournalFileBackend, JournalFileOpenLock
 from optuna.trial import FrozenTrial, TrialState, create_trial
@@ -89,6 +89,7 @@ from .config import (
 )
 from .evaluator import Evaluator
 from .hub_session import HubSession
+from .llm_sampler import create_llm_sampler
 from .model import (
     ExportVerificationError,
     Model,
@@ -792,13 +793,22 @@ def run():
     directions = evaluator.get_objective_directions()
 
     if not reproduction_mode:
+        sampler: BaseSampler = TPESampler(
+            n_startup_trials=settings.n_startup_trials,
+            n_ei_candidates=128,
+            multivariate=True,
+            seed=settings.seed,
+        )
+        if settings.sampler == "llm":
+            sampler = create_llm_sampler(
+                settings,
+                fallback=sampler,
+                objective_names=objective_names,
+                directions=[direction.name.lower() for direction in directions],
+            )
+
         study = optuna.create_study(
-            sampler=TPESampler(
-                n_startup_trials=settings.n_startup_trials,
-                n_ei_candidates=128,
-                multivariate=True,
-                seed=settings.seed,
-            ),
+            sampler=sampler,
             storage=storage,
             directions=directions,
             study_name="heretic",
