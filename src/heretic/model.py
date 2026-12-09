@@ -1275,6 +1275,52 @@ class Model:
 
         return False
 
+    @contextmanager
+    def reference_model(
+        self, name: str, commit: str | None = None
+    ) -> Iterator["Model"]:
+        """
+        Temporarily replaces this model with another checkpoint (e.g. the original
+        model an edited checkpoint was made from), and reloads this model afterwards.
+
+        Only one of the two models is in memory at a time. The reference uses this
+        model's tokenizer and chat template, so both must share the vocabulary.
+        Callers must copy any outputs they need before the context ends.
+        """
+        if isinstance(self.model, PeftModel) or self.needs_reload:
+            raise ValueError(
+                "Reference model outputs must be collected before adapters are applied"
+            )
+
+        reference_settings = self.settings.model_copy(
+            update={
+                "model": name,
+                "model_commit": commit,
+                "gguf_file": None,
+                # The reference is only used for inference.
+                "merged_trial_evaluation": False,
+            }
+        )
+
+        self.model = None
+        empty_cache()
+        reference = None
+        try:
+            reference = Model(reference_settings)
+            if reference.tokenizer.get_vocab() != self.tokenizer.get_vocab():
+                raise ValueError(
+                    f"The reference model {name} must use the same vocabulary "
+                    f"as {self.settings.model}"
+                )
+            reference.tokenizer = self.tokenizer
+            reference.supports_system_role = self.supports_system_role
+            yield reference
+        finally:
+            if reference is not None:
+                reference.model = None
+            empty_cache()
+            self.reset_model()
+
     def get_layers(self) -> ModuleList:
         model = self.model
 

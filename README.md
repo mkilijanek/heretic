@@ -51,6 +51,7 @@ Heretic can, depending on the configuration:
 * Alter emotional alignment ([`config.emotions.toml`](/config.emotions.toml))
 * Shorten response length ([`config.terse.toml`](/config.terse.toml))
 * Remove refusals but keep the ones a system prompt asks for ([`config.urr.toml`](/config.urr.toml))
+* Repair collateral damage of an earlier modification ([`config.restoration.toml`](/config.restoration.toml), experimental)
 
 and many, many other things.
 

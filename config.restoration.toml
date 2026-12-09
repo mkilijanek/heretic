@@ -1,0 +1,32 @@
+# Rename this file to config.toml, place it in the working directory
+# that you run Heretic from, and edit the configuration to your liking.
+
+# Backward restoration: a second run on a model that Heretic already modified.
+# First save a merged model as usual (e.g. with ARA), then set `model` to that
+# saved model and `original_model` (twice, below) to the model it was made from.
+#
+# For every projection, Heretic fits a correction that moves the outputs for
+# harmless prompts back to those of the original model, while keeping the
+# modified model's outputs for harmful prompts. The aim is to undo collateral
+# damage of the modification without undoing the modification itself.
+# KL divergence is measured from the original model, not the modified one.
+#
+# Measured on Qwen2.5-0.5B-Instruct (CPU, 10 trials, one seed), starting from an
+# ARA-modified model with 1/50 refusals at KL divergence 0.157: the best trial
+# reached 0/50 refusals at KL divergence 0.113, another one 1/50 at 0.118.
+# Without streaming, no trial improved KL divergence.
+
+model = "path/to/modified-model"
+
+modifiers = [
+    { plugin = "heretic.modifiers.backward_restoration.BackwardRestoration" },
+]
+
+[modifier.BackwardRestoration]
+original_model = "Qwen/Qwen2.5-0.5B-Instruct"
+# Pin the original model's revision to make the run reproducible.
+# original_model_commit = "..."
+
+[scorer.KLDivergence]
+reference_model = "Qwen/Qwen2.5-0.5B-Instruct"
+# reference_model_commit = "..."
