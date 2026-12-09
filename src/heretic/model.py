@@ -4,7 +4,7 @@
 import re
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Any, TypeAlias, TypeVar, cast
@@ -330,7 +330,7 @@ def _select_final_token_activations(
 # which makes the residuals, and therefore the modified model, depend on the day
 # Heretic is run. Rendering templates with a fixed date keeps results reproducible.
 def strftime_fixed_date(format: str) -> str:
-    return datetime(2026, 1, 1, tzinfo=timezone.utc).strftime(format)
+    return datetime(2026, 1, 1, tzinfo=UTC).strftime(format)
 
 
 def chat_template_supports_system_role(tokenizer: PreTrainedTokenizerBase) -> bool:
