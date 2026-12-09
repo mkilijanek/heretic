@@ -13,6 +13,7 @@ import torch
 from peft import LoraConfig, PeftModel, get_peft_model
 from peft.helpers import DoraCaching
 from peft.tuners.lora.dora import DoraLinearLayer
+from peft.tuners.lora.layer import ParamWrapper
 from peft.tuners.tuners_utils import BaseTunerLayer
 from peft.utils.integrations import dequantize_module_weight
 from torch import FloatTensor, LongTensor, Tensor
@@ -219,6 +220,14 @@ def dtype_load_error_hint(error: Exception) -> str | None:
         )
 
     return None
+
+
+def _adapted_weight(module: BaseTunerLayer) -> Tensor:
+    """The base weight that a LoRA layer's adapter modifies."""
+    if isinstance(module, ParamWrapper):
+        # A fused parameter (e.g. MoE experts), not the weight of a Linear.
+        return cast(Tensor, module.get_param())
+    return cast(Tensor, module.get_base_layer().weight)
 
 
 @contextmanager
@@ -687,7 +696,48 @@ class Model:
                 "(pruned to the identity) and are not modified"
             )
 
-    def apply_lora(self, lora_rank: int, use_dora: bool = False):
+    def get_routed_expert_parameter_names(self) -> list[str]:
+        """
+        Full names of the fused down projections of token-routed MoE experts, e.g.
+        "model.layers.3.mlp.experts.down_proj", a parameter of shape
+        (experts, hidden size, expert intermediate size).
+
+        Transformers v5 stores each layer's routed experts as one 3D parameter
+        instead of a Linear module per expert, so they are not among the modules
+        that get_layer_modules() selects.
+        """
+        names = []
+        module_names = {id(module): name for name, module in self.model.named_modules()}
+        for layer in self.get_layers():
+            for module in layer.modules():
+                # Look through adapters that PEFT already attached.
+                base = (
+                    module.get_base_layer()
+                    if isinstance(module, BaseTunerLayer)
+                    else module
+                )
+                down_proj = getattr(base, "down_proj", None)
+                if isinstance(down_proj, torch.nn.Parameter) and down_proj.dim() == 3:
+                    name = module_names.get(id(base))
+                    if name is not None:
+                        names.append(f"{name}.down_proj")
+        # A PEFT wrapper and its base module are both visited.
+        return sorted(set(names))
+
+    def get_routed_expert_modules(self, layer_index: int) -> list[ParamWrapper]:
+        """
+        The LoRA wrappers of the layer's fused routed expert down projections,
+        present if apply_lora() was called with routed_experts=True.
+        """
+        return [
+            module
+            for module in self.get_layers()[layer_index].modules()
+            if isinstance(module, ParamWrapper) and module.parameter_name == "down_proj"
+        ]
+
+    def apply_lora(
+        self, lora_rank: int, use_dora: bool = False, routed_experts: bool = False
+    ):
         """
         Wraps the selected modules with LoRA adapters of the given rank.
 
@@ -695,6 +745,10 @@ class Model:
         m * (W + BA) / ||W + BA||, with the norm taken per output row and m fixed to
         the original row norms of W, so modifying A and B never changes the row
         magnitudes. Modifiers that don't optimize m get exactly that operator.
+
+        With `routed_experts`, the fused down projections of token-routed MoE experts
+        get adapters too, with separate A and B for every expert (see
+        get_routed_expert_modules()).
         """
         # Guard against calling this method at the wrong time.
         assert isinstance(self.model, PreTrainedModel)
@@ -720,9 +774,18 @@ class Model:
 
         target_modules = sorted(target_modules_set)
 
+        target_parameters = (
+            self.get_routed_expert_parameter_names() if routed_experts else []
+        )
+        if routed_experts and not target_parameters:
+            raise ValueError("The model has no fused routed MoE experts")
+        if target_parameters and use_dora:
+            raise ValueError("PEFT does not support DoRA for fused MoE experts")
+
         self.peft_config = LoraConfig(
             r=lora_rank,
             target_modules=target_modules,
+            target_parameters=target_parameters or None,
             lora_alpha=lora_rank,  # Apply adapter at full strength.
             lora_dropout=0,
             bias="none",
@@ -749,6 +812,15 @@ class Model:
             raise RuntimeError(
                 f"PEFT did not attach LoRA adapters to {len(unwrapped)} selected "
                 f"modules, such as {', '.join(unwrapped[:3])}"
+            )
+        expert_wrappers = sum(
+            len(self.get_routed_expert_modules(layer_index))
+            for layer_index in range(len(self.get_layers()))
+        )
+        if expert_wrappers != len(target_parameters):
+            raise RuntimeError(
+                f"PEFT attached adapters to {expert_wrappers} of "
+                f"{len(target_parameters)} fused routed expert projections"
             )
 
         # PEFT initializes A randomly from the global RNG. B is zero, so this doesn't
@@ -1054,7 +1126,7 @@ class Model:
                 ):
                     continue
 
-                weight = cast(Tensor, module.get_base_layer().weight)
+                weight = _adapted_weight(module)
                 if name not in self._merge_snapshot:
                     self._merge_snapshot[name] = weight.detach().to("cpu", copy=True)
 
@@ -1066,9 +1138,7 @@ class Model:
         finally:
             with torch.no_grad():
                 for name, module in merged:
-                    cast(Tensor, module.get_base_layer().weight).copy_(
-                        self._merge_snapshot[name]
-                    )
+                    _adapted_weight(module).copy_(self._merge_snapshot[name])
                     module.merged_adapters.clear()
 
     def get_merged_model(self) -> PreTrainedModel:
