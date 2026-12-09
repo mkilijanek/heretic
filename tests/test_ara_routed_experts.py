@@ -112,7 +112,11 @@ class RoutedExpertARATests(unittest.TestCase):
         # The adapted model must compute exactly that, for both weight layouts.
         for model_type in MOE_CONFIGS:
             for streaming in (False, True):
-                with self.subTest(model_type=model_type, streaming=streaming):
+                with (
+                    self.subTest(model_type=model_type, streaming=streaming),
+                    # Heretic runs with gradients disabled globally.
+                    torch.no_grad(),
+                ):
                     model = _moe(model_type)
                     unmodified = [_io(model, index) for index in range(LAYERS)]
                     modifier = _ara(
@@ -207,7 +211,9 @@ class RoutedExpertARATests(unittest.TestCase):
                 io = _io(model, 1)
                 experts = routed_experts_module(model.get_layers()[1])
                 assert experts is not None
-                inputs = routed_expert_inputs(experts, io)
+                # Heretic runs with gradients disabled globally.
+                with torch.no_grad():
+                    inputs = routed_expert_inputs(experts, io)
                 D = cast(torch.Tensor, experts.down_proj).detach()
                 if is_transposed(experts):
                     D = D.transpose(-2, -1)

@@ -120,6 +120,8 @@ def routed_expert_io_hook(
     return hook
 
 
+# Heretic disables gradients globally; this needs one backward pass.
+@torch.enable_grad()
 def routed_expert_inputs(experts: Module, io: RoutedExpertIO) -> Tensor:
     """
     The input of each selected expert's down projection, multiplied by its
