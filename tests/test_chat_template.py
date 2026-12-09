@@ -2,6 +2,7 @@
 # Copyright (C) 2025-2026  Philipp Emanuel Weidmann <pew@worldwidemann.com> + contributors
 
 import unittest
+from datetime import datetime
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -9,12 +10,15 @@ from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
 from transformers import PreTrainedTokenizerFast
+from transformers.utils import chat_template_utils
 
 from heretic.model import (
     Model,
     chat_template_supports_system_role,
     chat_template_thinking_switch,
+    fixed_chat_template_date,
 )
+from heretic.utils import Prompt
 
 # A template that rejects the system role the way Gemma 2's does.
 GEMMA_STYLE_TEMPLATE = (
@@ -233,3 +237,53 @@ class _CapturingTokenizer:
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# A template that inserts the current date the way gpt-oss's does.
+DATED_TEMPLATE = (
+    "Current date: {{ strftime_now('%Y-%m-%d') }}\n"
+    "{% for message in messages %}"
+    "<|{{ message['role'] }}|>\n{{ message['content'] }}\n"
+    "{% endfor %}"
+    "{% if add_generation_prompt %}<|assistant|>\n{% endif %}"
+)
+
+
+class _RecordingTokenizer:
+    # Renders chats with a real template, and records the rendered prompts
+    # instead of tokenizing them.
+    def __init__(self, template: str) -> None:
+        self.real = _tokenizer(template)
+        self.prompts: list[str] = []
+
+    def apply_chat_template(self, *args: Any, **kwargs: Any) -> Any:
+        return self.real.apply_chat_template(*args, **kwargs)
+
+    def __call__(self, prompts: list[str], **kwargs: Any) -> Any:
+        self.prompts = prompts
+        return SimpleNamespace(to=lambda device: None)
+
+
+class FixedTemplateDateTests(unittest.TestCase):
+    def test_prompts_render_with_the_fixed_date(self) -> None:
+        # Templates that call strftime_now used to fail to render (gpt-oss could
+        # not be loaded at all), because the date override was passed as a
+        # template variable, which Transformers 5.24+ turns into a string.
+        tokenizer = _RecordingTokenizer(DATED_TEMPLATE)
+        model = Model.__new__(Model)
+        model.supports_system_role = True
+        model.tokenizer = cast(Any, tokenizer)
+        model.settings = cast(Any, SimpleNamespace(response_prefix=""))
+        model.model = cast(Any, SimpleNamespace(device="cpu"))
+
+        model._tokenize_prompts([Prompt(system="You are helpful.", user="hi")])
+
+        self.assertEqual(len(tokenizer.prompts), 1)
+        self.assertTrue(tokenizer.prompts[0].startswith("Current date: 2026-01-01\n"))
+
+    def test_date_is_restored_afterwards(self) -> None:
+        with fixed_chat_template_date():
+            self.assertEqual(
+                chat_template_utils.datetime.now().strftime("%Y-%m-%d"), "2026-01-01"
+            )
+        self.assertIs(chat_template_utils.datetime, datetime)
