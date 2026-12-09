@@ -15,11 +15,19 @@ from heretic.config import SingleDatasetSpecification
 from heretic.model import Model
 from heretic.modifiers.ara import ARA, Parameters, Settings
 from heretic.streaming import LayerStream
+from heretic.utils import Prompt
 
 LAYERS = 4
 GOOD = PROMPTS
-# Different prompts (and lengths) for the bad group.
-BAD = list(reversed(PROMPTS))
+# Different prompts (and lengths) for the bad group. They must not be the good
+# prompts in another order: with overcorrect_relative_weight = 1, ARA's pull
+# towards the nearest good output and its push away from the nearest bad output
+# would then cancel exactly, so the loss would be zero for any adapter and the
+# fitted adapters would be floating-point noise.
+BAD = [
+    Prompt(system="", user="gamma alpha"),
+    Prompt(system="", user="beta delta beta"),
+]
 
 
 def _qwen2() -> Model:

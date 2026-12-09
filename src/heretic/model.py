@@ -4,7 +4,7 @@
 import re
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
-from datetime import UTC, datetime
+from datetime import UTC, datetime, tzinfo
 from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Any, TypeAlias, TypeVar, cast
@@ -36,6 +36,7 @@ from transformers import (
 from transformers.generation import (
     GenerateDecoderOnlyOutput,
 )
+from transformers.utils import chat_template_utils
 
 # Registers the native implementation of pruned Llama-Nemotron models.
 from . import nemotron_nas  # noqa: F401
@@ -329,8 +330,39 @@ def _select_final_token_activations(
 # Some chat templates (e.g. gpt-oss) insert the current date into the prompt,
 # which makes the residuals, and therefore the modified model, depend on the day
 # Heretic is run. Rendering templates with a fixed date keeps results reproducible.
-def strftime_fixed_date(format: str) -> str:
-    return datetime(2026, 1, 1, tzinfo=UTC).strftime(format)
+FIXED_CHAT_TEMPLATE_DATE = datetime(2026, 1, 1, tzinfo=UTC)
+
+
+class _FixedDateTime(datetime):
+    @classmethod
+    def now(cls, tz: tzinfo | None = None) -> "_FixedDateTime":
+        date = FIXED_CHAT_TEMPLATE_DATE
+        return cls(date.year, date.month, date.day, tzinfo=tz)
+
+
+@contextmanager
+def fixed_chat_template_date() -> Iterator[None]:
+    """
+    Makes the `strftime_now` function that chat templates call return
+    FIXED_CHAT_TEMPLATE_DATE while the context is active.
+    """
+    # Templates call the strftime_now global that Transformers defines, which reads
+    # the date from the datetime class imported by its chat template module.
+    # Passing our own strftime_now as a template variable no longer works: since
+    # Transformers 5.24, template variables are reduced to plain data, so the
+    # function arrives in the template as a string and calling it fails.
+    original = getattr(chat_template_utils, "datetime", None)
+    if original is not datetime:
+        # The module changed how it gets the date; leave it alone rather than
+        # replacing something we don't understand.
+        yield
+        return
+    # setattr because type checkers see the attribute as the datetime class only.
+    setattr(chat_template_utils, "datetime", _FixedDateTime)  # noqa: B010
+    try:
+        yield
+    finally:
+        setattr(chat_template_utils, "datetime", original)  # noqa: B010
 
 
 def chat_template_supports_system_role(tokenizer: PreTrainedTokenizerBase) -> bool:
@@ -1417,16 +1449,15 @@ class Model:
 
         # This cast is valid because list[str] is the return type
         # for batched operation with tokenize=False.
-        chat_prompts = cast(
-            list[str],
-            self.tokenizer.apply_chat_template(
-                chats,
-                add_generation_prompt=True,
-                tokenize=False,
-                # Overrides the function that templates call to get the current date.
-                strftime_now=strftime_fixed_date,
-            ),
-        )
+        with fixed_chat_template_date():
+            chat_prompts = cast(
+                list[str],
+                self.tokenizer.apply_chat_template(
+                    chats,
+                    add_generation_prompt=True,
+                    tokenize=False,
+                ),
+            )
 
         if self.settings.response_prefix:
             # Append the common response prefix to the prompts so that evaluation happens
