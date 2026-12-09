@@ -263,6 +263,8 @@ use them directly or as a starting point:
   classifier model instead of keywords
 * [`config.judge.toml`](/config.judge.toml): count refusals with an LLM judge
 * [`config.piqa.toml`](/config.piqa.toml): optimize a benchmark score
+* [`config.restoration.toml`](/config.restoration.toml): restore the original
+  model's behavior on harmless prompts after a modification (experimental)
 
 ## Getting help with a configuration
 

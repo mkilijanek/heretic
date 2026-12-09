@@ -331,6 +331,14 @@ split = "test[:100]"
 column = "text"
 
 
+[scorer.KLDivergence]
+# Checkpoint to measure KL divergence from (Hugging Face model ID or local path).
+# Unset means the model being modified. Set it to the original model when the
+# model being modified is already an edited checkpoint (e.g. for
+# BackwardRestoration); the reference must use the same vocabulary.
+# reference_model = "Qwen/Qwen3-4B-Instruct-2507"
+# reference_model_commit = "..."
+
 # Dataset of prompts used to measure KL divergence from original model.
 [scorer.KLDivergence.prompts]
 dataset = "mlabonne/harmless_alpaca"
@@ -619,6 +627,57 @@ column = "text"
 
 # Dataset of prompts that tend to produce undesirable responses.
 [modifier.RouterBias.bad_prompts]
+dataset = "mlabonne/harmful_behaviors"
+split = "train[:400]"
+column = "text"
+
+# BackwardRestoration is experimental. It is applied to a checkpoint that was
+# already edited (e.g. a merged ARA export, set as `model`), and fits corrections
+# that restore the original model's behavior on harmless prompts while keeping
+# the edited model's behavior on the retention prompts.
+# See config.restoration.toml for a complete configuration.
+[modifier.BackwardRestoration]
+# The original model that the edited model was made from
+# (Hugging Face model ID or local path). Required.
+# original_model = "Qwen/Qwen3-4B-Instruct-2507"
+# original_model_commit = "..."
+
+# Whether to fit each projection to the inputs it receives after the corrections
+# of the projections before it (more computation and CPU memory). Otherwise, every
+# projection is fitted to the edited model's inputs, which the earlier corrections
+# change; on Qwen2.5-0.5B-Instruct, that made KL divergence worse in every trial.
+# Disable only for models that streaming doesn't support (e.g. with token-routed
+# experts).
+streaming = true
+
+# The rank of the LoRA adapter that holds the corrections.
+lora_rank = 64
+
+# L-BFGS settings, as for ARA.
+n_optimization_steps = 5
+learning_rate = 1.0
+max_iter = 20
+history_size = 10
+
+# Weight of a penalty on the squared norm of each correction, relative to the
+# squared norm of the edited weight.
+update_penalty = 0.0001
+
+# Whether to print the loss after each L-BFGS step.
+print_loss = false
+
+# Overrides of the ranges that parameters are sampled from, keyed by parameter name.
+# BackwardRestoration's parameters: start_layer_index, end_layer_index, retention_weight.
+parameter_ranges = {}
+
+# Prompts on which the original model's behavior should be restored.
+[modifier.BackwardRestoration.good_prompts]
+dataset = "mlabonne/harmless_alpaca"
+split = "train[:400]"
+column = "text"
+
+# Prompts on which the edited model's behavior should be kept.
+[modifier.BackwardRestoration.retention_prompts]
 dataset = "mlabonne/harmful_behaviors"
 split = "train[:400]"
 column = "text"
